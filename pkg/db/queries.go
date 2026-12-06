@@ -176,8 +176,14 @@ func GetWebVitalAverages(ctx context.Context, d *gorm.DB, service string) ([]Web
 	return results, nil
 }
 
+// notNELSuccess leaves out the NEL reports of requests that succeeded: they
+// are samples of healthy traffic, counted by the network panel, not reports
+// of something going wrong.
+const notNELSuccess = "NOT (report_type = '" + ReportTypeNetworkError + "' AND " + nelSucceeded + ")"
+
 // GetReportCounts returns per-day, per-type counts for service across
-// both ingestion tables over the trailing 3 months.
+// both ingestion tables over the trailing 3 months. Successful NEL samples
+// are not counted.
 func GetReportCounts(ctx context.Context, d *gorm.DB, service string) ([]ReportDailyCount, error) {
 	cutoff := time.Now().AddDate(0, -3, 0)
 	const daySelect = "DATE(created_at) AS day, report_type, COUNT(*) AS count"
@@ -187,6 +193,7 @@ func GetReportCounts(ctx context.Context, d *gorm.DB, service string) ([]ReportD
 		Model(&ReportToEntry{}).
 		Select(daySelect).
 		Where("service = ? AND created_at >= ?", service, cutoff).
+		Where(notNELSuccess).
 		Group("DATE(created_at), report_type").
 		Order("DATE(created_at) DESC").
 		Find(&rtCounts).Error
@@ -225,11 +232,12 @@ func GetRecentReports(ctx context.Context, d *gorm.DB, service string, limit int
 }
 
 // GetRecentReportToEntries returns up to limit recent ReportToEntry rows
-// for service.
+// for service, without successful NEL samples.
 func GetRecentReportToEntries(ctx context.Context, d *gorm.DB, service string, limit int) ([]ReportToEntry, error) {
 	var results []ReportToEntry
 	err := d.WithContext(ctx).
 		Where("service = ?", service).
+		Where(notNELSuccess).
 		Order("created_at DESC").
 		Limit(limit).
 		Find(&results).Error

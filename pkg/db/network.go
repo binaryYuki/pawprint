@@ -20,6 +20,17 @@ const networkWindow = 30 * 24 * time.Hour
 // counting reports would make the success rate look far lower than it is.
 const nelWeight = "CASE WHEN sampling_fraction > 0 THEN 1.0 / sampling_fraction ELSE 1 END"
 
+// nelSucceeded holds for reports of requests that did not fail. Besides "ok"
+// that is "abandoned": the user left, or the page cancelled the request,
+// before the response finished, which is no fault of the network or the
+// server. It is also "http.error" with a status below 400, which some
+// reporters send for redirects and 304 Not Modified. Everything else is a
+// failure.
+const nelSucceeded = "(nel_type IN ('ok', 'abandoned') OR (nel_type = 'http.error' AND status_code BETWEEN 100 AND 399))"
+
+// nelFailed is the opposite of nelSucceeded.
+const nelFailed = "NOT " + nelSucceeded
+
 // NetworkDay is one day of estimated request volume.
 type NetworkDay struct {
 	Day Day `json:"day"`
@@ -67,7 +78,7 @@ func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string) (*Networ
 	err := nelScope(ctx, d, service, cutoff).
 		Select("DATE(created_at) AS day, " +
 			"SUM(" + nelWeight + ") AS requests, " +
-			"SUM(CASE WHEN nel_type = 'ok' THEN " + nelWeight + " ELSE 0 END) AS ok, " +
+			"SUM(CASE WHEN " + nelSucceeded + " THEN " + nelWeight + " ELSE 0 END) AS ok, " +
 			"COUNT(*) AS reports").
 		Group("DATE(created_at)").
 		Order("DATE(created_at)").
@@ -86,7 +97,7 @@ func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string) (*Networ
 	}
 	err = nelScope(ctx, d, service, cutoff).
 		Select("AVG(CASE WHEN nel_type = 'ok' THEN elapsed_time END) AS ok, " +
-			"AVG(CASE WHEN nel_type <> 'ok' THEN elapsed_time END) AS failed").
+			"AVG(CASE WHEN " + nelFailed + " THEN elapsed_time END) AS failed").
 		Scan(&elapsed).Error
 	if err != nil {
 		return nil, fmt.Errorf("querying network latency: %w", err)
@@ -108,7 +119,7 @@ func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string) (*Networ
 	} {
 		err := nelScope(ctx, d, service, cutoff).
 			Select(dim.column + " AS name, COUNT(*) AS reports, SUM(" + nelWeight + ") AS estimated").
-			Where("nel_type <> 'ok'").
+			Where(nelFailed).
 			Group(dim.column).
 			Order("reports DESC").
 			Limit(10).
@@ -119,7 +130,7 @@ func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string) (*Networ
 	}
 
 	err = d.WithContext(ctx).
-		Where("service = ? AND report_type = ? AND nel_type <> 'ok'", service, ReportTypeNetworkError).
+		Where("service = ? AND report_type = ? AND "+nelFailed, service, ReportTypeNetworkError).
 		Order("created_at DESC").
 		Limit(20).
 		Find(&out.RecentFailures).Error
@@ -143,7 +154,7 @@ func GetAllServicesNetwork(ctx context.Context, d *gorm.DB) (map[string]NetworkR
 	var rows []NetworkRate
 	err := d.WithContext(ctx).Model(&ReportToEntry{}).
 		Select("service, SUM("+nelWeight+") AS requests, "+
-			"SUM(CASE WHEN nel_type = 'ok' THEN "+nelWeight+" ELSE 0 END) AS ok").
+			"SUM(CASE WHEN "+nelSucceeded+" THEN "+nelWeight+" ELSE 0 END) AS ok").
 		Where("report_type = ? AND created_at >= ?", ReportTypeNetworkError, time.Now().Add(-networkWindow)).
 		Group("service").
 		Find(&rows).Error

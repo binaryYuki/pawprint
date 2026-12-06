@@ -49,6 +49,21 @@ func seedQueryFixtures(t *testing.T, d *gorm.DB, service string) {
 	}).Error; err != nil {
 		t.Fatalf("creating report_to_entry: %v", err)
 	}
+	// A sampled successful request and one the user abandoned are not
+	// reports of anything going wrong; the report queries must skip both.
+	for _, nelType := range []string{"ok", "abandoned"} {
+		if err := d.Create(&ReportToEntry{
+			CreatedAt:        now,
+			Service:          service,
+			ReportType:       ReportTypeNetworkError,
+			NELType:          nelType,
+			StatusCode:       304,
+			SamplingFraction: 1,
+			RawJSON:          "{}",
+		}).Error; err != nil {
+			t.Fatalf("creating NEL report_to_entry: %v", err)
+		}
+	}
 	if err := d.Create(&SecurityReportEntry{
 		CreatedAt:         now,
 		Service:           service,

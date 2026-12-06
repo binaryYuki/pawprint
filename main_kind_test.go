@@ -232,6 +232,65 @@ func TestNetworkSummaryWeighting(t *testing.T) {
 	}
 }
 
+// A request the user gave up on, and a 304 a reporter files as http.error,
+// are not failures: they count toward the success rate and stay out of the
+// failure lists and the browser reports.
+func TestNetworkSummaryNonFailures(t *testing.T) {
+	const (
+		abandoned = `{"type":"network-error","age":0,"url":"https://api.example.com/v1/list","body":{"type":"abandoned","phase":"application","elapsed_time":5000,"sampling_fraction":1,"method":"GET","protocol":"h2","server_ip":"203.0.113.1","status_code":304}}`
+		notMod    = `{"type":"network-error","age":0,"url":"https://api.example.com/v1/list","body":{"type":"http.error","phase":"application","elapsed_time":20,"sampling_fraction":1,"method":"GET","protocol":"h2","server_ip":"203.0.113.1","status_code":304}}`
+		serverErr = `{"type":"network-error","age":0,"url":"https://api.example.com/v1/pay","body":{"type":"http.error","phase":"application","elapsed_time":70,"sampling_fraction":1,"method":"POST","protocol":"h2","server_ip":"203.0.113.1","status_code":500}}`
+	)
+	h, pgDB, _, ingest := newKindTestRouter(t)
+	body := "[" + nelOK + "," + abandoned + "," + notMod + "," + serverErr + "," + nelTimeout + "]"
+	if rec := request(h, http.MethodPost, "/report/api", "application/reports+json", body); rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	flushIngest(t, ingest)
+	ctx := context.Background()
+
+	s, err := db.GetNetworkSummary(ctx, pgDB, "api")
+	if err != nil {
+		t.Fatalf("GetNetworkSummary() error = %v", err)
+	}
+	// One sampled success at 1% stands for 100 requests; the abandoned
+	// request and the 304 add two more successes, and two requests failed.
+	if s.Requests < 103.9 || s.Requests > 104.1 || s.OK < 101.9 || s.OK > 102.1 {
+		t.Errorf("requests %.2f ok %.2f, want 104 and 102", s.Requests, s.OK)
+	}
+	var types []string
+	for _, b := range s.ByType {
+		types = append(types, b.Key)
+	}
+	slices.Sort(types)
+	if !slices.Equal(types, []string{"http.error", "tcp.timed_out"}) {
+		t.Errorf("failure types = %q, want http.error and tcp.timed_out", types)
+	}
+	for _, f := range s.RecentFailures {
+		if f.NELType == "abandoned" || f.StatusCode == http.StatusNotModified {
+			t.Errorf("recent failures include %s %d", f.NELType, f.StatusCode)
+		}
+	}
+	// The abandoned request's 5 s must not skew either latency.
+	if len(s.RecentFailures) != 2 || s.AvgElapsedOK != 40 || s.AvgElapsedFailed != 15035 {
+		t.Errorf("recent %d, elapsed ok %.0f failed %.0f", len(s.RecentFailures), s.AvgElapsedOK, s.AvgElapsedFailed)
+	}
+
+	all, err := db.GetAllServicesNetwork(ctx, pgDB)
+	if err != nil || all["api"].OK < 101.9 || all["api"].OK > 102.1 {
+		t.Errorf("GetAllServicesNetwork() = %+v, %v; want 102 ok", all["api"], err)
+	}
+
+	counts, err := db.GetReportCounts(ctx, pgDB, "api")
+	if err != nil || len(counts) != 1 || counts[0].Count != 2 {
+		t.Errorf("GetReportCounts() = %+v, %v; want the 2 failures only", counts, err)
+	}
+	recent, err := db.GetRecentReportToEntries(ctx, pgDB, "api", 10)
+	if err != nil || len(recent) != 2 {
+		t.Errorf("GetRecentReportToEntries() = %d rows, %v; want the 2 failures only", len(recent), err)
+	}
+}
+
 // NEL rows stored before the NEL columns existed are filled from raw JSON.
 func TestBackfillNELFields(t *testing.T) {
 	_, pgDB, _, _ := newProjectTestRouter(t)
