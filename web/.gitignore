@@ -1,0 +1,5 @@
+node_modules
+# The build output is embedded by the Go server but not committed; the
+# placeholder keeps `go build` working in a checkout that has not been built.
+dist/*
+!dist/.gitkeep

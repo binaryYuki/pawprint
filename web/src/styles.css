@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+/* Radix Colors, dark scales. Each has 12 steps with a fixed job: 1-2
+   backgrounds, 3-5 component backgrounds (rest, hover, active), 6-8 borders
+   (subtle, default, hover/focus), 9-10 solid fills, 11 quiet text, 12 text. */
+@import "@radix-ui/colors/slate-dark.css";
+@import "@radix-ui/colors/blue-dark.css";
+@import "@radix-ui/colors/green-dark.css";
+@import "@radix-ui/colors/amber-dark.css";
+@import "@radix-ui/colors/red-dark.css";
+@import "@radix-ui/colors/violet-dark.css";
+
+/* The server-rendered sign-in page uses this stylesheet too. */
+@source "../../templates/login.tmpl";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Those scales are the whole palette: slate is neutral, blue the accent,
+   green/amber/red the ratings, violet marks API projects. */
+@theme {
+  --color-*: initial;
+  --color-white: #fff;
+  --color-black: #000;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --font-sans: ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --animate-in: enter 150ms ease-out;
+  @keyframes enter {
+    from { opacity: 0; transform: translateY(4px) scale(0.98); }
+    to { opacity: 1; transform: none; }
+  }
+  --animate-fade: fade 150ms ease-out;
+  @keyframes fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
+
+@theme inline {
+  --color-slate-1: var(--slate-1);
+  --color-slate-2: var(--slate-2);
+  --color-slate-3: var(--slate-3);
+  --color-slate-4: var(--slate-4);
+  --color-slate-5: var(--slate-5);
+  --color-slate-6: var(--slate-6);
+  --color-slate-7: var(--slate-7);
+  --color-slate-8: var(--slate-8);
+  --color-slate-9: var(--slate-9);
+  --color-slate-10: var(--slate-10);
+  --color-slate-11: var(--slate-11);
+  --color-slate-12: var(--slate-12);
+  --color-blue-3: var(--blue-3);
+  --color-blue-6: var(--blue-6);
+  --color-blue-8: var(--blue-8);
+  --color-blue-9: var(--blue-9);
+  --color-blue-10: var(--blue-10);
+  --color-blue-11: var(--blue-11);
+  --color-green-3: var(--green-3);
+  --color-green-6: var(--green-6);
+  --color-green-9: var(--green-9);
+  --color-green-11: var(--green-11);
+  --color-amber-3: var(--amber-3);
+  --color-amber-4: var(--amber-4);
+  --color-amber-6: var(--amber-6);
+  --color-amber-7: var(--amber-7);
+  --color-amber-9: var(--amber-9);
+  --color-amber-11: var(--amber-11);
+  --color-red-3: var(--red-3);
+  --color-red-4: var(--red-4);
+  --color-red-6: var(--red-6);
+  --color-red-7: var(--red-7);
+  --color-red-9: var(--red-9);
+  --color-red-10: var(--red-10);
+  --color-red-11: var(--red-11);
+  --color-violet-3: var(--violet-3);
+  --color-violet-6: var(--violet-6);
+  --color-violet-11: var(--violet-11);
+}
+
+@layer base {
+  * {
+    border-color: var(--slate-6);
+  }
+  body {
+    background: var(--slate-1);
+    color: var(--slate-12);
+    font-feature-settings: "tnum";
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--blue-8);
+    outline-offset: 2px;
+  }
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

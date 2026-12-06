@@ -191,12 +191,15 @@ func TestCreateProjectKind(t *testing.T) {
 		t.Errorf("default kind = %q, want app", projects.Kind("plain"))
 	}
 
-	page := request(h, http.MethodGet, "/view/svc", "", "").Body.String()
-	if !strings.Contains(page, `id="network-section"`) || strings.Contains(page, `id="vitals"`) {
-		t.Error("api project page should show the network panel and no vitals")
+	info := request(h, http.MethodGet, "/api/projects/svc", "", "")
+	if !strings.Contains(info.Body.String(), `"kind":"api"`) {
+		t.Errorf("project info = %s, want kind api", info.Body.String())
 	}
-	if !strings.Contains(page, projects.Token("svc")) {
-		t.Error("project page should carry the token for the setup snippets")
+	if !strings.Contains(info.Body.String(), `"token":"`+projects.Token("svc")+`"`) {
+		t.Error("project info should carry the token for the setup snippets")
+	}
+	if cc := info.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("project info Cache-Control = %q, want no-store: it carries the token", cc)
 	}
 }
 

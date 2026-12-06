@@ -199,8 +199,11 @@ export REPORTD_DATABASE_URL=mysql://root:reportd@localhost:3306/reportd
 export REPORTD_GITHUB_CLIENT_ID=your-client-id
 export REPORTD_GITHUB_CLIENT_SECRET=your-client-secret
 export REPORTD_ALLOWED_EMAILS=you@example.com
+pnpm --dir web install && pnpm --dir web build   # build the dashboard once
 go run main.go
 ```
+
+The dashboard is a React app in `web/` (Vite, Tailwind CSS, TanStack Router / Query / Table, Radix). Its build output, `web/dist`, is embedded into the Go binary, so the server is still a single file. Without a build the server runs and ingests as usual, and the dashboard pages answer 503 with a note to build it. While working on the front end, run `pnpm --dir web dev` next to `go run main.go` and open http://localhost:5173: Vite serves the pages with hot reload and proxies everything else to the Go server.
 
 For SQLite instead of MySQL:
 
@@ -284,8 +287,11 @@ Each also answers at `/analytics?s=<token>`, `/report?s=<token>` and `/reporting
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /` | Service index with health indicators |
-| `GET /view/{service}` | Dashboard for a specific service |
+| `GET /` | Dashboard: all projects |
+| `GET /view/{service}` | Dashboard: one project |
+| `GET /assets/*` | The dashboard's compiled scripts and styles (public) |
+| `GET /api/overview` | JSON: projects with health, report counts since last sign-in |
+| `GET /api/projects/{service}` | JSON: one project's type, token and flush state |
 | `GET /api/vitals/{service}` | JSON: p75 summaries and daily time series |
 | `GET /api/reports/{service}` | JSON: report counts, recent reports, top violated directives |
 | `GET /api/network/{service}` | JSON: 30-day NEL success rate, failure breakdowns, recent failures |

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,30 +240,31 @@ func TestProjectAllowlist(t *testing.T) {
 		t.Errorf("/services = %s, want [\"blog\",\"shop\"]", got)
 	}
 
-	rec := request(h, http.MethodGet, "/", "", "")
-	page := rec.Body.String()
-	if rec.Code != http.StatusOK {
+	if rec := request(h, http.MethodGet, "/", "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("index status = %d, want 200", rec.Code)
 	}
-	if strings.Contains(page, "legacy") {
-		t.Error("index shows data for a name that is not a project")
+	rec := request(h, http.MethodGet, "/api/overview", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview status = %d, want 200", rec.Code)
 	}
-	if strings.Contains(page, "Source on GitHub") {
-		t.Error("index still shows the old subtitle")
+	var got overview
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("overview is not JSON: %v", err)
+	}
+	var names []string
+	for _, p := range got.Projects {
+		names = append(names, p.Name)
+	}
+	if !slices.Equal(names, []string{"blog", "shop"}) {
+		t.Errorf("overview projects = %q, want blog and shop: legacy is not a project", names)
 	}
 	// 1 vital (blog) + 1 report (shop); the legacy row belongs to no project.
-	for _, want := range []string{
-		`<dd class="stat" data-stat="total">2</dd>`,
-		`<dd class="stat" data-stat="vitals">1</dd>`,
-		`<dd class="stat" data-stat="reports">1</dd>`,
-		">全部数据</h2>",
-		`href="/view/blog"`,
-		`href="/view/shop"`,
-		`action="/projects"`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("index is missing %q", want)
-		}
+	if got.Counts.Vitals != 1 || got.Counts.Reports != 1 {
+		t.Errorf("overview counts = %+v, want 1 vital and 1 report", got.Counts)
+	}
+	// Without a sign-in there is no "since": the counts cover everything.
+	if got.Since != nil || !got.CanManage {
+		t.Errorf("overview since = %v, can_manage = %v; want nil and true", got.Since, got.CanManage)
 	}
 }
 
@@ -275,12 +278,15 @@ func TestNoProjects(t *testing.T) {
 	if rec := request(h, http.MethodPost, "/analytics/blog", "application/json", testVital); rec.Code != http.StatusNotFound {
 		t.Errorf("POST with no projects: status = %d, want 404", rec.Code)
 	}
-	page := request(h, http.MethodGet, "/", "", "").Body.String()
-	if !strings.Contains(page, "还没有项目") {
-		t.Error("index should explain that there are no projects yet")
+	var got overview
+	if err := json.Unmarshal(request(h, http.MethodGet, "/api/overview", "", "").Body.Bytes(), &got); err != nil {
+		t.Fatalf("overview is not JSON: %v", err)
 	}
-	if !strings.Contains(page, `<dd class="stat" data-stat="total">0</dd>`) {
-		t.Error("index should count nothing when there are no projects")
+	if len(got.Projects) != 0 {
+		t.Errorf("overview lists %d projects, want none", len(got.Projects))
+	}
+	if got.Counts.Total() != 0 {
+		t.Errorf("overview counts %+v, want nothing when there are no projects", got.Counts)
 	}
 }
 
@@ -295,8 +301,9 @@ func TestCreateAndDeleteProject(t *testing.T) {
 			t.Errorf("create %q: %d -> %q, want 303 -> /?error=name", name, rec.Code, rec.Header().Get("Location"))
 		}
 	}
-	if page := request(h, http.MethodGet, "/?error=name", "", "").Body.String(); !strings.Contains(page, "项目名只能包含") {
-		t.Error("index should explain a rejected project name")
+	// The front end explains the refusal from the error code in the URL.
+	if rec := request(h, http.MethodGet, "/?error=name", "", ""); rec.Code != http.StatusOK {
+		t.Errorf("index with an error code: status = %d, want 200", rec.Code)
 	}
 
 	// Creating a project makes it accept reports at once, and persists it.
@@ -395,17 +402,30 @@ func TestLoginPageRenders(t *testing.T) {
 // The dashboard reports its own Web Vitals only once a "reportd" project
 // exists: otherwise the request is rejected on every page view.
 func TestSelfReportNeedsProject(t *testing.T) {
-	// html/template escapes "/" inside JS strings.
-	const beacon = `sendBeacon('\/analytics?s=`
-
-	h, _, _, _ := newProjectTestRouter(t, "blog")
-	if body := request(h, http.MethodGet, "/", "", "").Body.String(); strings.Contains(body, beacon) {
-		t.Error("page self-reports although the project does not exist")
+	selfReport := func(h http.Handler, path string) string {
+		t.Helper()
+		var got struct {
+			SelfReportURL string `json:"self_report_url"`
+		}
+		if err := json.Unmarshal(request(h, http.MethodGet, path, "", "").Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s is not JSON: %v", path, err)
+		}
+		return got.SelfReportURL
 	}
 
-	h, _, _, _ = newProjectTestRouter(t, "blog", selfReportProject)
-	if body := request(h, http.MethodGet, "/", "", "").Body.String(); !strings.Contains(body, beacon) {
-		t.Error("page does not self-report although the project exists")
+	h, _, _, _ := newProjectTestRouter(t, "blog")
+	for _, path := range []string{"/api/overview", "/api/projects/blog"} {
+		if got := selfReport(h, path); got != "" {
+			t.Errorf("%s self-reports to %q although the project does not exist", path, got)
+		}
+	}
+
+	h, _, projects, _ := newProjectTestRouter(t, "blog", selfReportProject)
+	want := "/analytics?s=" + projects.Token(selfReportProject)
+	for _, path := range []string{"/api/overview", "/api/projects/blog"} {
+		if got := selfReport(h, path); got != want {
+			t.Errorf("%s self-report URL = %q, want %q", path, got, want)
+		}
 	}
 }
 
@@ -463,7 +483,11 @@ func TestFlushProject(t *testing.T) {
 	if rec := request(h, http.MethodPost, "/analytics/blog", "application/json", testVital); rec.Code != http.StatusNoContent {
 		t.Errorf("POST after flush: status = %d, want 204", rec.Code)
 	}
-	if page := request(h, http.MethodGet, "/view/blog?flushed=1", "", "").Body.String(); !strings.Contains(page, "数据已清空") {
-		t.Error("project page should confirm the flush")
+	// The page confirms the flush from the URL; the API says it is over.
+	if rec := request(h, http.MethodGet, "/view/blog?flushed=1", "", ""); rec.Code != http.StatusOK {
+		t.Errorf("project page after flush: status = %d, want 200", rec.Code)
+	}
+	if body := request(h, http.MethodGet, "/api/projects/blog", "", "").Body.String(); !strings.Contains(body, `"flushing":false`) {
+		t.Errorf("project info after flush = %s, want flushing false", body)
 	}
 }

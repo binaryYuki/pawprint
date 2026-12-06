@@ -198,8 +198,12 @@ func TestViewHandler(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rr.Code)
 	}
-	if got := rr.Body.String(); !strings.Contains(got, "mysite") {
-		t.Errorf("body should mention service name, got %d bytes", len(got))
+	if got := rr.Body.String(); !strings.Contains(got, `id="root"`) {
+		t.Errorf("body should be the front-end shell, got %q", got)
+	}
+	rr = do(t, h, http.MethodGet, "/api/projects/mysite", nil, "")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"name":"mysite"`) {
+		t.Errorf("GET /api/projects/mysite = %d %s", rr.Code, rr.Body.String())
 	}
 
 	rr = do(t, h, http.MethodGet, "/view/bad%20service", nil, "")

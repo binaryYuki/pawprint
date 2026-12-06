@@ -32,7 +32,7 @@ func TestHandlerStorageErrors(t *testing.T) {
 		method string
 		target string
 	}{
-		{"index", &db.WebVital{}, http.MethodGet, "/"},
+		{"overview", &db.WebVital{}, http.MethodGet, "/api/overview"},
 		{"getReports", &db.SecurityReportEntry{}, http.MethodGet, "/reports/svc"},
 		{"getServices", &db.WebVital{}, http.MethodGet, "/services"},
 		{"getAnalytics", &db.WebVital{}, http.MethodGet, "/analytics/svc"},

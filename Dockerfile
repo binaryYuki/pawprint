@@ -1,3 +1,19 @@
+# Front-end stage — compiles the dashboard (web/) into web/dist, which the Go
+# build below embeds into the server binary.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+
+WORKDIR /src/web
+RUN corepack enable
+
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY web/ ./
+# The stylesheet also covers the server-rendered sign-in page, so Tailwind
+# has to see its classes.
+COPY templates/login.tmpl /src/templates/login.tmpl
+RUN pnpm build
+
 # Build stage — builds natively for TARGETPLATFORM. CGO is enabled so the
 # SQLite driver (mattn/go-sqlite3) can compile; CI uses native per-arch
 # runners, so no cross-toolchain or QEMU is required.
@@ -14,6 +30,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+COPY --from=web /src/web/dist ./web/dist
 RUN go build -ldflags="-s -w" -o /server .
 RUN go build -ldflags="-s -w" -o /migrate ./cmd/migrate
 

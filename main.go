@@ -11,7 +11,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"html/template"
 	"io"
 	"io/fs"
 	"mime"
@@ -31,7 +30,6 @@ import (
 	"github.com/peterbourgon/ff/v3"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/unrolled/render"
 	"github.com/unrolled/secure"
 	"go.icco.me/gutil/logging"
 	"go.icco.me/gutil/tracing"
@@ -42,6 +40,7 @@ import (
 	"go.icco.me/reportd/pkg/reporting"
 	"go.icco.me/reportd/pkg/reportto"
 	"go.icco.me/reportd/templates"
+	"go.icco.me/reportd/web"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
@@ -473,22 +472,12 @@ func newRouter(pgDB *gorm.DB, ingest *db.Writer, writeReport reportToBQWriter, w
 	})
 	r.Use(secureMiddleware.Handler)
 
-	re := render.New(render.Options{
-		// The dashboard reports its own Web Vitals to the selfReportProject
-		// project, but only once that project exists: otherwise every page
-		// view would log a rejected request in the browser console.
-		Funcs: []template.FuncMap{{
-			"selfReportURL": func() string {
-				if projects == nil || projects.Kind(selfReportProject) != db.KindApp {
-					return ""
-				}
-				return "/analytics?s=" + url.QueryEscape(projects.Token(selfReportProject))
-			},
-		}},
-		Directory:  ".",
-		FileSystem: &render.EmbedFileSystem{FS: templates.FS},
-		Extensions: []string{".tmpl"},
-	})
+	fe, err := newFrontend(frontendFS)
+	if err != nil {
+		// Only a broken embedded template or manifest gets here.
+		panic(fmt.Sprintf("loading the front end: %v", err))
+	}
+	r.Get("/assets/*", fe.serveAsset)
 
 	r.Get("/robots.txt", robotsTxtHandler())
 	r.Get("/favicon.ico", func(w http.ResponseWriter, _ *http.Request) {
@@ -501,7 +490,7 @@ func newRouter(pgDB *gorm.DB, ingest *db.Writer, writeReport reportToBQWriter, w
 	api := page
 	if authn != nil {
 		authn.Routes(r, func(w http.ResponseWriter, r *http.Request, data auth.LoginData) {
-			if err := re.HTML(w, data.Status, "login", data); err != nil {
+			if err := fe.renderLogin(w, data.Status, data.Next, data.Error); err != nil {
 				logging.FromContext(r.Context()).Errorw("error rendering login", zap.Error(err))
 				http.Error(w, "could not render sign-in page", http.StatusInternalServerError)
 			}
@@ -519,8 +508,16 @@ func newRouter(pgDB *gorm.DB, ingest *db.Writer, writeReport reportToBQWriter, w
 		r.With(page, sameOrigin, project).Post("/projects/{service}/flush", flushProjectHandler(projects))
 	}
 
-	r.With(page).Get("/", indexHandler(re, pgDB, projects))
-	r.With(page, project).Get("/view/{service}", viewHandler(re, projects))
+	// Both pages are the same shell; the front end routes on the URL. An
+	// unknown project is still a 404 here, before any script runs.
+	r.With(page).Get("/", fe.serveShell)
+	r.With(page, project).Get("/view/{service}", func(w http.ResponseWriter, r *http.Request) {
+		if err := lib.ValidateService(chi.URLParam(r, "service")); err != nil {
+			http.Error(w, "could not validate service", http.StatusBadRequest)
+			return
+		}
+		fe.serveShell(w, r)
+	})
 	r.Get(statusPath, statusHandler(ingest))
 
 	// Ingestion. Every endpoint exists twice: under the project name, and
@@ -557,6 +554,8 @@ func newRouter(pgDB *gorm.DB, ingest *db.Writer, writeReport reportToBQWriter, w
 	r.With(api, project).Get("/api/vitals/{service}", apiVitalsHandler(pgDB))
 	r.With(api, project).Get("/api/reports/{service}", apiReportsHandler(pgDB))
 	r.With(api, project).Get("/api/network/{service}", apiNetworkHandler(pgDB))
+	r.With(api).Get("/api/overview", apiOverviewHandler(pgDB, projects))
+	r.With(api, project).Get("/api/projects/{service}", apiProjectHandler(projects))
 
 	return r
 }
@@ -667,7 +666,46 @@ func rotateTokenHandler(projects *projectStore) http.HandlerFunc {
 	}
 }
 
-func indexHandler(re *render.Render, pgDB *gorm.DB, projects *projectStore) http.HandlerFunc {
+// selfReportURL is where the dashboard's own pages send their Web Vitals: the
+// selfReportProject project, but only once it exists as a website project.
+// Otherwise every page view would log a rejected request in the browser
+// console.
+func selfReportURL(projects *projectStore) string {
+	if projects == nil || projects.Kind(selfReportProject) != db.KindApp {
+		return ""
+	}
+	return "/analytics?s=" + url.QueryEscape(projects.Token(selfReportProject))
+}
+
+// overviewProject is one project card on the index.
+type overviewProject struct {
+	Name string `json:"name"`
+	// Kind is "app" or "api".
+	Kind string `json:"kind"`
+	// Health is the project's 28-day Web Vitals averages.
+	Health []db.ServiceHealth `json:"health"`
+	// Network is its 30-day NEL volume; nil without NEL reports.
+	Network *db.NetworkRate `json:"network"`
+}
+
+// overview is everything the index page shows.
+type overview struct {
+	// User is the signed-in email, "" when sign-in is off.
+	User     string            `json:"user"`
+	Projects []overviewProject `json:"projects"`
+	Counts   db.IngestCounts   `json:"counts"`
+	// Since is when Counts starts (the user's previous sign-in); nil when
+	// Counts covers all stored data.
+	Since *time.Time `json:"since"`
+	// CanManage is whether projects can be created here.
+	CanManage bool `json:"can_manage"`
+	// SelfReportURL is where the dashboard reports its own Web Vitals.
+	SelfReportURL string `json:"self_report_url"`
+}
+
+// apiOverviewHandler answers the index page's data: the projects with their
+// health, and what arrived since the user's previous sign-in.
+func apiOverviewHandler(pgDB *gorm.DB, projects *projectStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := queryContext(r.Context())
 		defer cancel()
@@ -699,80 +737,70 @@ func indexHandler(re *render.Render, pgDB *gorm.DB, projects *projectStore) http
 			return
 		}
 
+		// Health and network are computed over everything stored; only the
+		// listed projects are shown, so data from unconfigured names stays
+		// hidden. Either failing leaves the cards without chips.
 		health, err := db.GetAllServicesHealth(ctx, pgDB)
 		if err != nil {
 			l.Errorw("error getting services health", zap.Error(err))
-			health = make(map[string][]db.ServiceHealth)
 		}
-
-		// Health is computed over everything stored; show only the listed
-		// projects so data from unconfigured names stays hidden.
-		shown := make(map[string][]db.ServiceHealth, len(services))
-		for _, name := range services {
-			if h, ok := health[name]; ok {
-				shown[name] = h
-			}
-		}
-
-		healthJSON, _ := json.Marshal(shown)
-
 		network, err := db.GetAllServicesNetwork(ctx, pgDB)
 		if err != nil {
 			l.Errorw("error getting network rates", zap.Error(err))
-			network = make(map[string]db.NetworkRate)
 		}
-		type card struct {
-			Name string
-			Kind string
-		}
-		cards := make([]card, 0, len(services))
-		shownNetwork := make(map[string]db.NetworkRate, len(services))
-		for _, name := range services {
-			kind := db.KindApp
-			if projects != nil {
-				kind = projects.Kind(name)
-			}
-			cards = append(cards, card{Name: name, Kind: kind})
-			if n, ok := network[name]; ok {
-				shownNetwork[name] = n
-			}
-		}
-		networkJSON, _ := json.Marshal(shownNetwork)
 
-		if err := re.HTML(w, http.StatusOK, "index", struct {
-			Services    []string
-			Projects    []card
-			HealthJSON  string
-			NetworkJSON string
-			User        string
-			Counts      db.IngestCounts
-			// HasSince is false when Counts covers all stored data.
-			HasSince bool
-			Since    string
-			// CanManage is whether projects can be created here.
-			CanManage bool
-			Error     string
-		}{
-			CanManage:  projects != nil,
-			Error:      r.URL.Query().Get("error"),
-			Counts:     counts,
-			HasSince:   !since.IsZero(),
-			Since:      since.UTC().Format("2006-01-02 15:04 UTC"),
-			User:       auth.EmailFromContext(r.Context()),
-			Services:   services,
-			HealthJSON: string(healthJSON),
-			Projects:   cards,
-			// NetworkJSON is the 30-day NEL volume per project.
-			NetworkJSON: string(networkJSON),
-		}); err != nil {
-			l.Errorw("error rendering index", zap.Error(err))
-			http.Error(w, "could not render index", 500)
-			return
+		out := overview{
+			User:          auth.EmailFromContext(r.Context()),
+			Projects:      make([]overviewProject, 0, len(services)),
+			Counts:        counts,
+			CanManage:     projects != nil,
+			SelfReportURL: selfReportURL(projects),
+		}
+		if !since.IsZero() {
+			out.Since = &since
+		}
+		for _, name := range services {
+			p := overviewProject{Name: name, Kind: db.KindApp, Health: health[name]}
+			if p.Health == nil {
+				p.Health = []db.ServiceHealth{}
+			}
+			if projects != nil {
+				p.Kind = projects.Kind(name)
+			}
+			if n, ok := network[name]; ok {
+				p.Network = &n
+			}
+			out.Projects = append(out.Projects, p)
+		}
+
+		w.Header().Set("Cache-Control", "no-store")
+		if err := writeJSON(w, out); err != nil {
+			l.Errorw("error writing overview", zap.Error(err))
 		}
 	}
 }
 
-func viewHandler(re *render.Render, projects *projectStore) http.HandlerFunc {
+// projectPage is what a project's page needs besides its reports.
+type projectPage struct {
+	Name string `json:"name"`
+	// User is the signed-in email, "" when sign-in is off.
+	User string `json:"user"`
+	// Kind is "app" or "api".
+	Kind string `json:"kind"`
+	// Token is the opaque ingestion token; empty without a store.
+	Token string `json:"token"`
+	// NameURLs is whether /<kind>/<name> ingestion URLs still work.
+	NameURLs bool `json:"name_urls"`
+	// CanManage is whether the project can be flushed or deleted here.
+	CanManage bool `json:"can_manage"`
+	// Flushing is whether the project's data is being cleared right now.
+	Flushing bool `json:"flushing"`
+	// SelfReportURL is where the dashboard reports its own Web Vitals.
+	SelfReportURL string `json:"self_report_url"`
+}
+
+// apiProjectHandler answers one project's settings for its page.
+func apiProjectHandler(projects *projectStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		l := logging.FromContext(r.Context())
 		service := chi.URLParam(r, "service")
@@ -783,42 +811,25 @@ func viewHandler(re *render.Render, projects *projectStore) http.HandlerFunc {
 			return
 		}
 
-		data := struct {
-			Service string
-			User    string
-			// Kind is "app" or "api".
-			Kind string
-			// Token is the opaque ingestion token; empty without a store.
-			Token string
-			// NameURLs is whether /<kind>/<name> ingestion URLs still work.
-			NameURLs bool
-			// CanManage is whether the project can be deleted here.
-			CanManage bool
-			Error     string
-			// Flushing is whether this project's data is being cleared;
-			// Flushed whether the user just asked for that.
-			Flushing bool
-			Flushed  bool
-		}{
-			CanManage: projects != nil,
-			User:      auth.EmailFromContext(r.Context()),
-			Service:   service,
-			Kind:      db.KindApp,
-			NameURLs:  true,
-			Error:     r.URL.Query().Get("error"),
-			Flushed:   r.URL.Query().Has("flushed"),
+		info := projectPage{
+			Name:          service,
+			User:          auth.EmailFromContext(r.Context()),
+			Kind:          db.KindApp,
+			NameURLs:      true,
+			CanManage:     projects != nil,
+			SelfReportURL: selfReportURL(projects),
 		}
 		if projects != nil {
-			data.Flushing = projects.Flushing(service)
-			data.Kind = projects.Kind(service)
-			data.Token = projects.Token(service)
-			data.NameURLs = projects.nameURLs
+			info.Flushing = projects.Flushing(service)
+			info.Kind = projects.Kind(service)
+			info.Token = projects.Token(service)
+			info.NameURLs = projects.nameURLs
 		}
 
-		if err := re.HTML(w, http.StatusOK, "view", data); err != nil {
-			l.Errorw("error rendering view", zap.Error(err), "service", service)
-			http.Error(w, "could not render view", 500)
-			return
+		// The token is a credential for ingestion; keep it out of caches.
+		w.Header().Set("Cache-Control", "no-store")
+		if err := writeJSON(w, info); err != nil {
+			l.Errorw("error writing project info", zap.Error(err), "service", service)
 		}
 	}
 }
@@ -911,6 +922,9 @@ const maxIngestBodyBytes = 1 << 20
 // maxReportsPerRequest caps how many reports one batched POST may add, so a
 // single anonymous request cannot fill the ingest queue.
 const maxReportsPerRequest = 500
+
+// frontendFS is the compiled front end the router serves; tests swap it.
+var frontendFS fs.FS = web.Dist()
 
 // selfReportProject is the project the dashboard's own pages report to.
 const selfReportProject = "reportd"
