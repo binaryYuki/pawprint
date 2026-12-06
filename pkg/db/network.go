@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// networkWindow is how far back the network panels look.
+// networkWindow is how far back the index page's per-project rate looks.
 const networkWindow = 30 * 24 * time.Hour
 
 // nelWeight is how many requests one NEL report stands for. Browsers sample
@@ -20,23 +20,34 @@ const networkWindow = 30 * 24 * time.Hour
 // counting reports would make the success rate look far lower than it is.
 const nelWeight = "CASE WHEN sampling_fraction > 0 THEN 1.0 / sampling_fraction ELSE 1 END"
 
-// nelSucceeded holds for reports of requests that did not fail. Besides "ok"
-// that is "abandoned": the user left, or the page cancelled the request,
-// before the response finished, which is no fault of the network or the
-// server. It is also "http.error" with a status below 400, which some
-// reporters send for redirects and 304 Not Modified. Everything else is a
-// failure.
-const nelSucceeded = "(nel_type IN ('ok', 'abandoned') OR (nel_type = 'http.error' AND status_code BETWEEN 100 AND 399))"
+// NEL reports fall into three classes.
+const (
+	// nelSucceeded holds for reports of requests that did not fail. Besides
+	// "ok" that is "abandoned": the user left, or the page cancelled the
+	// request, before the response finished, which is no fault of the
+	// network or the server. It is also "http.error" with a status below
+	// 400, which some reporters send for redirects and 304 Not Modified.
+	nelSucceeded = "(nel_type IN ('ok', 'abandoned') OR (nel_type = 'http.error' AND status_code BETWEEN 100 AND 399))"
 
-// nelFailed is the opposite of nelSucceeded.
-const nelFailed = "NOT " + nelSucceeded
+	// nelClientError holds for 4xx responses: the server answered, and said
+	// the request was at fault (not found, not allowed, bad input). They are
+	// shown apart and do not count against the success rate.
+	nelClientError = "(nel_type = 'http.error' AND status_code BETWEEN 400 AND 499)"
 
-// NetworkDay is one day of estimated request volume.
-type NetworkDay struct {
-	Day Day `json:"day"`
-	// Requests and OK are estimates: reports weighted by 1/sampling_fraction.
-	Requests float64 `json:"requests"`
-	OK       float64 `json:"ok"`
+	// nelFailed is everything else: 5xx responses and failures of DNS, the
+	// connection, TLS or the protocol.
+	nelFailed = "(NOT " + nelSucceeded + " AND NOT " + nelClientError + ")"
+)
+
+// NetworkBucket is one hour or day of estimated request volume.
+type NetworkBucket struct {
+	// Bucket is the UTC day "2006-01-02" or hour "2006-01-02T15:00:00Z".
+	Bucket string `json:"bucket"`
+	// Requests, Failed and ClientErrors are estimates: reports weighted by
+	// 1/sampling_fraction.
+	Requests     float64 `json:"requests"`
+	Failed       float64 `json:"failed"`
+	ClientErrors float64 `json:"client_errors"`
 	// Reports is the number of reports actually received.
 	Reports int64 `json:"reports"`
 }
@@ -50,17 +61,37 @@ type NetworkBreakdown struct {
 
 // NetworkSummary is everything the network panel shows for a service.
 type NetworkSummary struct {
-	Days []NetworkDay `json:"days"`
-	// Requests and OK are window totals, estimated like NetworkDay's.
-	Requests float64 `json:"requests"`
-	OK       float64 `json:"ok"`
-	// AvgElapsedOK and AvgElapsedFailed are mean elapsed_time in ms.
-	AvgElapsedOK     float64            `json:"avg_elapsed_ok"`
-	AvgElapsedFailed float64            `json:"avg_elapsed_failed"`
-	ByType           []NetworkBreakdown `json:"by_type"`
-	ByPhase          []NetworkBreakdown `json:"by_phase"`
-	ByURL            []NetworkBreakdown `json:"by_url"`
-	RecentFailures   []ReportToEntry    `json:"recent_failures"`
+	Window  string          `json:"window"`
+	Hourly  bool            `json:"hourly"`
+	Buckets []NetworkBucket `json:"buckets"`
+	// Requests, Failed and ClientErrors are window totals, estimated like
+	// NetworkBucket's.
+	Requests     float64 `json:"requests"`
+	Failed       float64 `json:"failed"`
+	ClientErrors float64 `json:"client_errors"`
+	// Elapsed is elapsed_time in ms of successful requests at the 50th,
+	// 95th and 99th percentile; nil without any.
+	Elapsed *ElapsedPercentiles `json:"elapsed"`
+
+	// Failures by what went wrong and where. ByStatus also counts 4xx.
+	ByType     []NetworkBreakdown `json:"by_type"`
+	ByPhase    []NetworkBreakdown `json:"by_phase"`
+	ByURL      []NetworkBreakdown `json:"by_url"`
+	ByStatus   []NetworkBreakdown `json:"by_status"`
+	ByServerIP []NetworkBreakdown `json:"by_server_ip"`
+	ByProtocol []NetworkBreakdown `json:"by_protocol"`
+	ByBrowser  []NetworkBreakdown `json:"by_browser"`
+	ByReferrer []NetworkBreakdown `json:"by_referrer"`
+
+	RecentFailures     []ReportToEntry `json:"recent_failures"`
+	RecentClientErrors []ReportToEntry `json:"recent_client_errors"`
+}
+
+// ElapsedPercentiles are request durations in ms.
+type ElapsedPercentiles struct {
+	P50 float64 `json:"p50"`
+	P95 float64 `json:"p95"`
+	P99 float64 `json:"p99"`
 }
 
 // nelScope selects service's NEL reports inside the window.
@@ -69,57 +100,79 @@ func nelScope(ctx context.Context, d *gorm.DB, service string, cutoff time.Time)
 		Where("service = ? AND report_type = ? AND created_at >= ?", service, ReportTypeNetworkError, cutoff)
 }
 
-// GetNetworkSummary aggregates service's NEL reports over the trailing 30
-// days.
-func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string) (*NetworkSummary, error) {
-	cutoff := time.Now().Add(-networkWindow)
-	out := &NetworkSummary{}
+// statusText is status_code as text, so it can share NetworkBreakdown's key.
+func statusText(d *gorm.DB) string {
+	if d.Name() == dialectMySQL {
+		return "CAST(status_code AS CHAR)"
+	}
+	return "CAST(status_code AS TEXT)"
+}
+
+// recentNELLimit is how many rows each of the network panel's lists holds.
+const recentNELLimit = 50
+
+// GetNetworkSummary aggregates service's NEL reports over the window.
+func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string, w Window) (*NetworkSummary, error) {
+	cutoff := w.Since()
+	out := &NetworkSummary{Window: w.Name, Hourly: w.Hourly}
+	bucket := w.bucketExpr(d)
 
 	err := nelScope(ctx, d, service, cutoff).
-		Select("DATE(created_at) AS day, " +
+		Select(bucket + " AS bucket, " +
 			"SUM(" + nelWeight + ") AS requests, " +
-			"SUM(CASE WHEN " + nelSucceeded + " THEN " + nelWeight + " ELSE 0 END) AS ok, " +
+			"SUM(CASE WHEN " + nelFailed + " THEN " + nelWeight + " ELSE 0 END) AS failed, " +
+			"SUM(CASE WHEN " + nelClientError + " THEN " + nelWeight + " ELSE 0 END) AS client_errors, " +
 			"COUNT(*) AS reports").
-		Group("DATE(created_at)").
-		Order("DATE(created_at)").
-		Find(&out.Days).Error
+		Group(bucket).
+		Order(bucket).
+		Find(&out.Buckets).Error
 	if err != nil {
-		return nil, fmt.Errorf("querying network days: %w", err)
+		return nil, fmt.Errorf("querying network buckets: %w", err)
 	}
-	for _, day := range out.Days {
-		out.Requests += day.Requests
-		out.OK += day.OK
+	for _, b := range out.Buckets {
+		out.Requests += b.Requests
+		out.Failed += b.Failed
+		out.ClientErrors += b.ClientErrors
 	}
 
-	var elapsed struct {
-		OK     *float64
-		Failed *float64
+	elapsed := ElapsedPercentiles{}
+	found := false
+	for _, p := range []struct {
+		pct int
+		dst *float64
+	}{{50, &elapsed.P50}, {95, &elapsed.P95}, {99, &elapsed.P99}} {
+		rows, err := percentiles(ctx, d, "report_to_entries", "''", "''", "elapsed_time", p.pct,
+			"service = ? AND report_type = ? AND created_at >= ? AND nel_type = 'ok'",
+			service, ReportTypeNetworkError, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) > 0 {
+			*p.dst = rows[0].Value
+			found = true
+		}
 	}
-	err = nelScope(ctx, d, service, cutoff).
-		Select("AVG(CASE WHEN nel_type = 'ok' THEN elapsed_time END) AS ok, " +
-			"AVG(CASE WHEN " + nelFailed + " THEN elapsed_time END) AS failed").
-		Scan(&elapsed).Error
-	if err != nil {
-		return nil, fmt.Errorf("querying network latency: %w", err)
-	}
-	if elapsed.OK != nil {
-		out.AvgElapsedOK = *elapsed.OK
-	}
-	if elapsed.Failed != nil {
-		out.AvgElapsedFailed = *elapsed.Failed
+	if found {
+		out.Elapsed = &elapsed
 	}
 
 	for _, dim := range []struct {
 		column string
+		where  string
 		dst    *[]NetworkBreakdown
 	}{
-		{"nel_type", &out.ByType},
-		{"phase", &out.ByPhase},
-		{"document_uri", &out.ByURL},
+		{"nel_type", nelFailed, &out.ByType},
+		{"phase", nelFailed, &out.ByPhase},
+		{"document_uri", nelFailed, &out.ByURL},
+		{statusText(d), "NOT " + nelSucceeded + " AND status_code > 0", &out.ByStatus},
+		{"server_ip", nelFailed + " AND server_ip <> ''", &out.ByServerIP},
+		{"protocol", nelFailed + " AND protocol <> ''", &out.ByProtocol},
+		{"browser", nelFailed + " AND browser <> ''", &out.ByBrowser},
+		{"referrer", nelFailed + " AND referrer <> ''", &out.ByReferrer},
 	} {
 		err := nelScope(ctx, d, service, cutoff).
 			Select(dim.column + " AS name, COUNT(*) AS reports, SUM(" + nelWeight + ") AS estimated").
-			Where(nelFailed).
+			Where(dim.where).
 			Group(dim.column).
 			Order("reports DESC").
 			Limit(10).
@@ -129,32 +182,38 @@ func GetNetworkSummary(ctx context.Context, d *gorm.DB, service string) (*Networ
 		}
 	}
 
-	err = d.WithContext(ctx).
-		Where("service = ? AND report_type = ? AND "+nelFailed, service, ReportTypeNetworkError).
-		Order("created_at DESC").
-		Limit(20).
-		Find(&out.RecentFailures).Error
-	if err != nil {
-		return nil, fmt.Errorf("querying recent network failures: %w", err)
+	for _, list := range []struct {
+		where string
+		dst   *[]ReportToEntry
+	}{{nelFailed, &out.RecentFailures}, {nelClientError, &out.RecentClientErrors}} {
+		err := nelScope(ctx, d, service, cutoff).
+			Where(list.where).
+			Order("created_at DESC").
+			Limit(recentNELLimit).
+			Find(list.dst).Error
+		if err != nil {
+			return nil, fmt.Errorf("querying recent network failures: %w", err)
+		}
 	}
 
 	return out, nil
 }
 
 // NetworkRate is one service's estimated request volume over the window.
+// Failed leaves out 4xx responses, like the network panel's success rate.
 type NetworkRate struct {
 	Service  string  `json:"service"`
 	Requests float64 `json:"requests"`
-	OK       float64 `json:"ok"`
+	Failed   float64 `json:"failed"`
 }
 
 // GetAllServicesNetwork returns trailing-30-day estimated volume and
-// successes keyed by service, for services with NEL reports.
+// failures keyed by service, for services with NEL reports.
 func GetAllServicesNetwork(ctx context.Context, d *gorm.DB) (map[string]NetworkRate, error) {
 	var rows []NetworkRate
 	err := d.WithContext(ctx).Model(&ReportToEntry{}).
 		Select("service, SUM("+nelWeight+") AS requests, "+
-			"SUM(CASE WHEN "+nelSucceeded+" THEN "+nelWeight+" ELSE 0 END) AS ok").
+			"SUM(CASE WHEN "+nelFailed+" THEN "+nelWeight+" ELSE 0 END) AS failed").
 		Where("report_type = ? AND created_at >= ?", ReportTypeNetworkError, time.Now().Add(-networkWindow)).
 		Group("service").
 		Find(&rows).Error

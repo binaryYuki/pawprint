@@ -7,6 +7,8 @@ import { Empty } from './components/ui/card'
 import { TooltipProvider } from './components/ui/tooltip'
 import { IndexPage } from './routes/index'
 import { ProjectPage } from './routes/project'
+import type { Range } from './lib/api'
+import { isRange } from './lib/format'
 import './lib/theme'
 import './styles.css'
 
@@ -44,8 +46,9 @@ const indexRoute = createRoute({
 const projectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/view/$service',
-  validateSearch: (s: Record<string, unknown>): { error?: string; flushed?: boolean } => ({
+  validateSearch: (s: Record<string, unknown>): { error?: string; flushed?: boolean; range?: Range } => ({
     error: str(s.error),
+    range: isRange(s.range) ? s.range : undefined,
     // ?flushed=1 follows a flush.
     flushed: s.flushed === undefined ? undefined : true,
   }),

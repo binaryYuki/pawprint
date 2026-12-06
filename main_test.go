@@ -361,25 +361,25 @@ func TestApiVitalsHandler(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rr.Code)
 	}
 	var got struct {
-		Averages []struct {
-			Name  string  `json:"name"`
-			Value float64 `json:"value"`
-		} `json:"averages"`
-		Summaries []struct {
-			Day     string  `json:"day"`
-			Service string  `json:"service"`
-			Name    string  `json:"name"`
-			Value   float64 `json:"value"`
-		} `json:"summaries"`
+		Stats []struct {
+			Name string  `json:"name"`
+			P75  float64 `json:"p75"`
+			P99  float64 `json:"p99"`
+		} `json:"stats"`
+		Series []struct {
+			Bucket string  `json:"bucket"`
+			Name   string  `json:"name"`
+			Value  float64 `json:"value"`
+		} `json:"series"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatalf("json: %v", err)
 	}
-	if len(got.Averages) != 1 || got.Averages[0].Name != "LCP" {
-		t.Errorf("averages = %+v, want one LCP", got.Averages)
+	if len(got.Stats) != 1 || got.Stats[0].Name != "LCP" || got.Stats[0].P75 != 500 || got.Stats[0].P99 != 500 {
+		t.Errorf("stats = %+v, want one LCP at 500", got.Stats)
 	}
-	if len(got.Summaries) == 0 {
-		t.Errorf("summaries should be non-empty")
+	if len(got.Series) != 1 || got.Series[0].Value != 500 {
+		t.Errorf("series = %+v, want one point at 500", got.Series)
 	}
 }
 

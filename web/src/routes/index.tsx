@@ -60,7 +60,7 @@ function Counts({ data }: { data: Overview }) {
   const tiles = [
     { label: '总数', dot: 'bg-blue-9', value: vitals + reports, hint: '全部上报' },
     { label: '性能指标', dot: 'bg-green-9', value: vitals, hint: 'Web Vitals' },
-    { label: '浏览器报告', dot: 'bg-red-9', value: reports, hint: 'CSP 违规、崩溃、网络错误等' },
+    { label: '浏览器报告', dot: 'bg-red-9', value: reports, hint: 'CSP 违规、崩溃、失败的请求等，不含成功请求的采样' },
   ]
   return (
     <Section
@@ -129,7 +129,7 @@ function Health({ project }: { project: Overview['projects'][number] }) {
   if (project.kind === 'api') {
     const net = project.network
     if (!net || net.requests <= 0) return <p className="text-sm text-slate-10">暂无网络数据</p>
-    const rate = net.ok / net.requests
+    const rate = 1 - net.failed / net.requests
     const rating = rateSuccess(rate)
     return (
       <div>
@@ -146,7 +146,7 @@ function Health({ project }: { project: Overview['projects'][number] }) {
     )
   }
 
-  const byMetric = new Map(project.health.map((h) => [h.metric, h.average]))
+  const byMetric = new Map(project.health.map((h) => [h.metric, h.p75]))
   if (!(['LCP', 'INP', 'CLS'] as const).some((m) => byMetric.has(m))) {
     return <p className="text-sm text-slate-10">暂无性能数据</p>
   }
@@ -158,7 +158,7 @@ function Health({ project }: { project: Overview['projects'][number] }) {
         return (
           <Tooltip
             key={metric}
-            content={VITALS[metric].label + (rating ? '，近 28 天平均：' + rating.text : '：暂无数据')}
+            content={VITALS[metric].label + (rating ? '，近 28 天 P75：' + rating.text : '：暂无数据')}
           >
             <div>
               <dt className="flex items-center gap-1.5 text-xs text-slate-11">

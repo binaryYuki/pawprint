@@ -85,6 +85,23 @@ type ReportToEntry struct {
 	// ClientIP is the address of the browser that sent the report, from
 	// Cloudflare's CF-Connecting-IP header; empty when absent or invalid.
 	ClientIP string `gorm:"size:64" json:"client_ip,omitempty"`
+
+	// UserAgent is the reporting browser, from the report envelope or, for
+	// formats without one, the request header. Browser is its family and
+	// major version ("Chrome 131"), kept apart so it can be grouped on.
+	UserAgent string `gorm:"size:512" json:"user_agent,omitempty"`
+	Browser   string `gorm:"size:32" json:"browser,omitempty"`
+	// Referrer is the page that made the request (NEL) or the violating
+	// document's referrer (CSP).
+	Referrer string `gorm:"type:text" json:"referrer,omitempty"`
+	// Disposition is "enforce" or "report" for policy violations.
+	Disposition string `gorm:"size:16" json:"disposition,omitempty"`
+	// Sample is the start of the violating script or style, sent when the
+	// policy has 'report-sample'.
+	Sample string `gorm:"type:text" json:"sample,omitempty"`
+	// Headers is a JSON object {"request":{...},"response":{...}} of the
+	// headers a NEL policy asked for with request_headers/response_headers.
+	Headers string `gorm:"type:text" json:"headers,omitempty"`
 }
 
 // SecurityReportEntry is a row from POST /reporting (Reporting API v1).
@@ -104,4 +121,11 @@ type SecurityReportEntry struct {
 	ColumnNumber       int            `json:"column_number"`
 	Message            string         `json:"message"`
 	RawJSON            JSONText       `json:"raw_json,omitempty"`
+
+	// See ReportToEntry for these.
+	UserAgent   string `gorm:"size:512" json:"user_agent,omitempty"`
+	Browser     string `gorm:"size:32" json:"browser,omitempty"`
+	Referrer    string `gorm:"type:text" json:"referrer,omitempty"`
+	Disposition string `gorm:"size:16" json:"disposition,omitempty"`
+	Sample      string `gorm:"type:text" json:"sample,omitempty"`
 }

@@ -52,11 +52,11 @@ func TestMySQLProjectKindsAndNetwork(t *testing.T) {
 	if err := d.Create(rows).Error; err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	s, err := GetNetworkSummary(ctx, d, "mysql-api")
+	s, err := GetNetworkSummary(ctx, d, "mysql-api", ParseWindow("30d"))
 	if err != nil {
 		t.Fatalf("GetNetworkSummary() error = %v", err)
 	}
-	if s.Requests < 100.9 || s.Requests > 101.1 || len(s.ByType) != 1 || len(s.Days) != 1 {
+	if s.Requests < 100.9 || s.Requests > 101.1 || len(s.ByType) != 1 || len(s.Buckets) != 1 {
 		t.Errorf("summary = %+v", s)
 	}
 	all, err := GetAllServicesNetwork(ctx, d)

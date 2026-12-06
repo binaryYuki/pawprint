@@ -66,18 +66,56 @@ export const formatTime = (iso: string) =>
     minute: '2-digit',
   })
 
-export const isoDay = (d: Date) => d.toISOString().slice(0, 10)
+/** The ranges the panels offer. Short ones are cut into hours, long ones
+ *  into days; `count` is how many of those make up the range. */
+export const RANGES = {
+  '24h': { label: '24 小时', hourly: true, count: 24 },
+  '7d': { label: '7 天', hourly: true, count: 7 * 24 },
+  '30d': { label: '30 天', hourly: false, count: 30 },
+  '90d': { label: '90 天', hourly: false, count: 90 },
+} as const
 
-/** The last `count` UTC days, oldest first, as YYYY-MM-DD. */
-export function lastDays(count: number) {
-  const today = new Date()
-  return Array.from({ length: count }, (_, i) =>
-    isoDay(
-      new Date(
-        Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - (count - 1 - i)),
-      ),
-    ),
-  )
+export const isRange = (v: unknown): v is keyof typeof RANGES => typeof v === 'string' && v in RANGES
+
+/**
+ * The buckets of a range, oldest first, keyed the way the server keys them:
+ * a UTC day "2006-01-02" or hour "2006-01-02T15:00:00Z". Empty buckets get a
+ * place on the axis too.
+ */
+export function bucketAxis(range: keyof typeof RANGES) {
+  const { hourly, count } = RANGES[range]
+  const now = new Date()
+  return Array.from({ length: count }, (_, i) => {
+    const back = count - 1 - i
+    if (hourly) {
+      const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours() - back))
+      return t.toISOString().slice(0, 13) + ':00:00Z'
+    }
+    const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - back))
+    return t.toISOString().slice(0, 10)
+  })
+}
+
+/** A bucket key for people: an hour in local time, a day as it is. */
+export function bucketLabel(key: string) {
+  if (key.length <= 10) return key
+  return new Date(key).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+/**
+ * An address with its host part starred out, for showing on screen:
+ * 203.0.113.87 -> 203.0.*.*, 2001:db8:85a3::7348 -> 2001:db8:*.
+ */
+export function maskIP(ip: string) {
+  if (ip.includes(':')) return ip.split(':').slice(0, 2).join(':') + ':*'
+  const parts = ip.split('.')
+  return parts.length === 4 ? parts[0] + '.' + parts[1] + '.*.*' : ip
+}
+
+/** "enforce" -> 已拦截, "report"/"reporting" -> 仅报告. */
+export function dispositionLabel(d: string | undefined) {
+  if (!d) return null
+  return d.startsWith('report') ? '仅报告' : d === 'enforce' ? '已拦截' : d
 }
 
 const TYPE_LABELS: Record<string, string> = {
@@ -91,6 +129,7 @@ const TYPE_LABELS: Record<string, string> = {
   'permissions-policy-violation': '权限策略',
   'document-policy-violation': '文档策略',
   'network-error': '网络错误',
+  'integrity-violation': '完整性违规',
   'expect-ct': 'Expect-CT',
 }
 export const typeLabel = (t: string) => TYPE_LABELS[t] || t || '未知'

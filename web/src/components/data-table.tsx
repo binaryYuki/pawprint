@@ -29,6 +29,7 @@ export function DataTable<T extends RowData>({
   data,
   columns,
   widths,
+  onRowClick,
   className,
 }: {
   data: T[]
@@ -37,6 +38,8 @@ export function DataTable<T extends RowData>({
   columns: ColumnDef<Features, T, any>[]
   /** Tailwind width class per column id; columns without one share the rest. */
   widths?: Record<string, string>
+  /** Makes rows clickable (and reachable by keyboard) to open their detail. */
+  onRowClick?: (row: T) => void
   className?: string
 }) {
   const table = useTable({ features, columns, data })
@@ -77,7 +80,18 @@ export function DataTable<T extends RowData>({
       </thead>
       <tbody>
         {table.getRowModel().rows.map((row) => (
-          <Tr key={row.id}>
+          <Tr
+            key={row.id}
+            className={onRowClick && 'cursor-pointer'}
+            tabIndex={onRowClick ? 0 : undefined}
+            onClick={onRowClick && (() => onRowClick(row.original))}
+            onKeyDown={
+              onRowClick &&
+              ((e) => {
+                if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick(row.original)
+              })
+            }
+          >
             {row.getAllCells().map((cell) => (
               <Td key={cell.id} className={cn('truncate')}>
                 <table.FlexRender cell={cell} />

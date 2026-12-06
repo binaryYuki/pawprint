@@ -30,6 +30,10 @@ type Report struct {
 	Time bigquery.NullDateTime
 
 	Service bigquery.NullString
+
+	// RawBody is the request body of a CSP or Expect-CT report, kept for the
+	// fields the typed structs do not name. Not sent to BigQuery.
+	RawBody string `json:"-" bigquery:"-"`
 }
 
 // Validate returns an error if Service is unset or empty.
@@ -114,6 +118,11 @@ type Entry struct {
 		StatusCode         int64   `json:"status_code,omitempty"`
 		Type               string  `json:"type,omitempty"`
 	} `json:"body"`
+
+	// Raw is this entry as the browser sent it, kept for the fields Body does
+	// not name (NEL request and response headers, CSP samples, the bodies of
+	// report types added since). Not sent to BigQuery.
+	Raw string `json:"-" bigquery:"-"`
 }
 
 // ParseReport decodes body according to the Content-Type ct (one of the
@@ -135,19 +144,27 @@ func ParseReport(ct, body, srv string) (*Report, error) {
 		if err := json.Unmarshal([]byte(body), &data); err != nil {
 			return nil, err
 		}
+		var raws []json.RawMessage
+		if err := json.Unmarshal([]byte(body), &raws); err == nil && len(raws) == len(data) {
+			for i, e := range data {
+				if e != nil {
+					e.Raw = string(raws[i])
+				}
+			}
+		}
 		r = &Report{ReportTo: data, Time: now, Service: service}
 	case ContentTypeExpectCTReport:
 		var data ExpectCTReport
 		if err := json.Unmarshal([]byte(body), &data); err != nil {
 			return nil, err
 		}
-		r = &Report{ExpectCT: &data, Time: now, Service: service}
+		r = &Report{ExpectCT: &data, Time: now, Service: service, RawBody: body}
 	case ContentTypeCSPReport:
 		var data CSPReport
 		if err := json.Unmarshal([]byte(body), &data); err != nil {
 			return nil, err
 		}
-		r = &Report{CSP: &data, Time: now, Service: service}
+		r = &Report{CSP: &data, Time: now, Service: service, RawBody: body}
 	default:
 		return nil, fmt.Errorf("%q is not a valid content-type", media)
 	}

@@ -6,7 +6,8 @@ export function Table({ className, ...props }: ComponentProps<'table'>) {
   return (
     // `relative` keeps absolutely positioned cell content (screen-reader text)
     // inside the scroller, so it cannot widen the page.
-    <div className="relative overflow-x-auto">
+    // Long tables scroll inside their card, under a header that stays put.
+    <div className="relative max-h-[32rem] overflow-auto">
       <table className={cn('w-full table-fixed text-left text-sm', className)} {...props} />
     </div>
   )
@@ -16,7 +17,7 @@ export function Th({ className, ...props }: ComponentProps<'th'>) {
   return (
     <th
       scope="col"
-      className={cn('border-y border-slate-6 bg-slate-2 px-4 py-2 text-xs font-medium text-slate-11 dark:bg-slate-3', className)}
+      className={cn('sticky top-0 z-10 border-y border-slate-6 bg-slate-2 px-4 py-2 text-xs font-medium text-slate-11 dark:bg-slate-3', className)}
       {...props}
     />
   )

@@ -48,13 +48,26 @@ function useCopy(text: string) {
 const said = { idle: '', copied: '已复制', failed: '复制失败' } as const
 
 /** Text that copies itself when clicked, confirming in place. */
-export function CopyText({ text, className }: { text: string; className?: string }) {
+export function CopyText({
+  text,
+  display,
+  className,
+}: {
+  text: string
+  /** What to show instead of the text, such as a masked form of it. */
+  display?: string
+  className?: string
+}) {
   const [state, copy] = useCopy(text)
   return (
-    <Tooltip content={'点击复制 ' + text}>
+    <Tooltip content={display ? '点击复制完整内容' : '点击复制 ' + text}>
       <button
         type="button"
-        onClick={copy}
+        onClick={(e) => {
+          // Not a click on whatever row or card this sits in.
+          e.stopPropagation()
+          void copy()
+        }}
         className={cn(
           'block max-w-full cursor-copy truncate rounded text-left transition-colors',
           state === 'idle' && 'hover:text-slate-12',
@@ -63,7 +76,7 @@ export function CopyText({ text, className }: { text: string; className?: string
           className,
         )}
       >
-        {state === 'idle' ? text : said[state]}
+        {state === 'idle' ? (display ?? text) : said[state]}
         <span role="status" className="sr-only">
           {said[state]}
         </span>

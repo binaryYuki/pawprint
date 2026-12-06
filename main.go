@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -110,6 +111,7 @@ func main() {
 	sessionSecret := fs.String("session_secret", "", "Secret (32+ chars) signing session cookies. Random per start when unset.")
 	nameURLs := fs.Bool("name_urls", true, "Also accept reports at /report/<project>-style URLs; when false only the opaque ?s=<token> URLs work.")
 	maxStorageGB := fs.Float64("max_storage_gb", 5, "Storage cap in GB; the oldest rows are deleted beyond it. 0 disables the cap.")
+	retentionDays := fs.Int("retention_days", 90, "Days to keep ingested data; older rows are deleted. 0 keeps them until the storage cap.")
 	if err := ff.Parse(fs, os.Args[1:], ff.WithEnvVarPrefix("REPORTD")); err != nil {
 		log.Fatalw("error parsing flags", zap.Error(err))
 	}
@@ -242,6 +244,11 @@ func main() {
 		go enforceStorageLimitLoop(pruneCtx, pgDB, maxBytes, storageCheckInterval)
 	} else {
 		log.Warnw("Storage cap disabled: the database can grow without bound")
+	}
+	if *retentionDays > 0 {
+		keep := time.Duration(*retentionDays) * 24 * time.Hour
+		log.Infow("Retention enabled", "days", *retentionDays)
+		go enforceRetentionLoop(pruneCtx, pgDB, keep, time.Hour)
 	}
 
 	ingest := db.NewWriter(pgDB, db.WriterOptions{OnDrop: logDroppedRows})
@@ -393,6 +400,31 @@ func appOnly(projects *projectStore) func(http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// enforceRetentionLoop deletes rows older than keep, at startup and then
+// every interval until ctx ends.
+func enforceRetentionLoop(ctx context.Context, d *gorm.DB, keep, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		deleted, err := db.PruneOlderThan(ctx, d, time.Now().Add(-keep))
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Errorw("enforcing retention", zap.Error(err), "keep", keep.String())
+		case deleted > 0:
+			log.Infow("deleted rows past retention", "keep", keep.String(), "rows_deleted", deleted)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -682,7 +714,7 @@ type overviewProject struct {
 	Name string `json:"name"`
 	// Kind is "app" or "api".
 	Kind string `json:"kind"`
-	// Health is the project's 28-day Web Vitals averages.
+	// Health is the project's 28-day Web Vitals 75th percentiles.
 	Health []db.ServiceHealth `json:"health"`
 	// Network is its 30-day NEL volume; nil without NEL reports.
 	Network *db.NetworkRate `json:"network"`
@@ -1026,6 +1058,10 @@ func postReportHandler(ingest *db.Writer, writeBQ reportToBQWriter, kindOf func(
 		clientIP := cfConnectingIP(r)
 		for _, entry := range entries {
 			entry.ClientIP = clientIP
+			// The legacy formats carry no user agent of their own; the
+			// browser that sends the report is the one it is about.
+			entry.UserAgent = cmp.Or(entry.UserAgent, r.UserAgent())
+			entry.Browser = db.BrowserName(entry.UserAgent)
 			ingest.Enqueue(entry)
 		}
 
@@ -1175,7 +1211,10 @@ func postReportingHandler(ingest *db.Writer, writeBQ securityReportBQWriter) htt
 		l.Infow("reporting parsed", "count", len(reports), "service", service, "content-type", contentType, "user-agent", r.UserAgent())
 
 		for _, report := range reports {
-			ingest.Enqueue(db.SecurityReportEntryFromReport(report))
+			entry := db.SecurityReportEntryFromReport(report)
+			entry.UserAgent = cmp.Or(entry.UserAgent, r.UserAgent())
+			entry.Browser = db.BrowserName(entry.UserAgent)
+			ingest.Enqueue(entry)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
@@ -1202,26 +1241,11 @@ func apiVitalsHandler(pgDB *gorm.DB) http.HandlerFunc {
 			return
 		}
 
-		averages, err := db.GetWebVitalAverages(ctx, pgDB, service)
+		out, err := db.GetVitalsPanel(ctx, pgDB, service, db.ParseWindow(r.URL.Query().Get("range")))
 		if err != nil {
-			l.Errorw("error getting averages", zap.Error(err), "service", service)
+			l.Errorw("error getting vitals", zap.Error(err), "service", service)
 			http.Error(w, "processing error", 500)
 			return
-		}
-
-		summaries, err := db.GetWebVitalSummaries(ctx, pgDB, service)
-		if err != nil {
-			l.Errorw("error getting summaries", zap.Error(err), "service", service)
-			http.Error(w, "processing error", 500)
-			return
-		}
-
-		out := struct {
-			Averages  []db.WebVitalAverage      `json:"averages"`
-			Summaries []db.WebVitalDailySummary `json:"summaries"`
-		}{
-			Averages:  averages,
-			Summaries: summaries,
 		}
 
 		if err := writeJSON(w, out); err != nil {
@@ -1242,7 +1266,7 @@ func apiNetworkHandler(pgDB *gorm.DB) http.HandlerFunc {
 			return
 		}
 
-		summary, err := db.GetNetworkSummary(ctx, pgDB, service)
+		summary, err := db.GetNetworkSummary(ctx, pgDB, service, db.ParseWindow(r.URL.Query().Get("range")))
 		if err != nil {
 			l.Errorw("error getting network summary", zap.Error(err), "service", service)
 			http.Error(w, "processing error", 500)
@@ -1266,44 +1290,12 @@ func apiReportsHandler(pgDB *gorm.DB) http.HandlerFunc {
 			return
 		}
 
-		counts, err := db.GetReportCounts(ctx, pgDB, service)
+		q := r.URL.Query()
+		out, err := db.GetReportsPanel(ctx, pgDB, service, db.ParseWindow(q.Get("range")), q.Get("extensions") == "1")
 		if err != nil {
-			l.Errorw("error getting report counts", zap.Error(err), "service", service)
+			l.Errorw("error getting reports", zap.Error(err), "service", service)
 			http.Error(w, "processing error", 500)
 			return
-		}
-
-		recent, err := db.GetRecentReports(ctx, pgDB, service, 50)
-		if err != nil {
-			l.Errorw("error getting recent reports", zap.Error(err), "service", service)
-			http.Error(w, "processing error", 500)
-			return
-		}
-
-		recentRT, err := db.GetRecentReportToEntries(ctx, pgDB, service, 50)
-		if err != nil {
-			l.Errorw("error getting recent report-to entries", zap.Error(err), "service", service)
-			http.Error(w, "processing error", 500)
-			return
-		}
-
-		topDirectives, err := db.GetTopViolatedDirectives(ctx, pgDB, service, 10)
-		if err != nil {
-			l.Errorw("error getting top violated directives", zap.Error(err), "service", service)
-			http.Error(w, "processing error", 500)
-			return
-		}
-
-		out := struct {
-			Counts         []db.ReportDailyCount    `json:"counts"`
-			RecentReports  []db.SecurityReportEntry `json:"recent_reports"`
-			RecentReportTo []db.ReportToEntry       `json:"recent_report_to"`
-			TopDirectives  []db.DirectiveCount      `json:"top_directives"`
-		}{
-			Counts:         counts,
-			RecentReports:  recent,
-			RecentReportTo: recentRT,
-			TopDirectives:  topDirectives,
 		}
 
 		if err := writeJSON(w, out); err != nil {

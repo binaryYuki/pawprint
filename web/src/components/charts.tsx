@@ -61,7 +61,7 @@ export function BarChart({
       <div className="mt-1.5 flex justify-between text-xs text-slate-10">
         <span>{from}</span>
         {peak ? <span>{peak}</span> : null}
-        <span>今天</span>
+        <span>现在</span>
       </div>
     </>
   )
@@ -89,7 +89,12 @@ export function StatusStrip({
   return (
     <>
       {children(hovered === null ? '' : (days[hovered]?.tip ?? ''))}
-      <div role="img" aria-label={label} className="mt-4 flex h-10 gap-0.5" onPointerLeave={() => setHovered(null)}>
+      <div
+        role="img"
+        aria-label={label}
+        className={cn('mt-4 flex h-10', days.length > 60 ? 'gap-px' : 'gap-0.5')}
+        onPointerLeave={() => setHovered(null)}
+      >
         {days.map((d, i) => (
           <div
             key={i}
@@ -112,7 +117,7 @@ export function StatusStrip({
             </li>
           ))}
         </ul>
-        <span>今天</span>
+        <span>现在</span>
       </div>
     </>
   )

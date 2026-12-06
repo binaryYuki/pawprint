@@ -68,40 +68,17 @@ type ReportDailyCount struct {
 	Count      int64  `json:"count"`
 }
 
-// ServiceHealth is one (metric, average) pair for a service.
+// ServiceHealth is one metric's 75th percentile for a service.
 type ServiceHealth struct {
 	Service string  `json:"service"`
 	Metric  string  `json:"metric"`
-	Average float64 `json:"average"`
+	P75     float64 `json:"p75"`
 }
 
 // DirectiveCount is the violation count for a single CSP directive.
 type DirectiveCount struct {
 	Directive string `json:"directive"`
 	Count     int64  `json:"count"`
-}
-
-// GetAllServicesHealth returns trailing-28-day metric averages keyed by
-// service.
-func GetAllServicesHealth(ctx context.Context, d *gorm.DB) (map[string][]ServiceHealth, error) {
-	cutoff := time.Now().AddDate(0, 0, -28)
-	var results []ServiceHealth
-	err := d.WithContext(ctx).
-		Model(&WebVital{}).
-		Select("service, name AS metric, AVG(value) AS average").
-		Where("created_at >= ?", cutoff).
-		Group("service, name").
-		Order("service, name").
-		Find(&results).Error
-	if err != nil {
-		return nil, fmt.Errorf("querying all services health: %w", err)
-	}
-
-	out := make(map[string][]ServiceHealth)
-	for _, r := range results {
-		out[r.Service] = append(out[r.Service], r)
-	}
-	return out, nil
 }
 
 // GetServices returns the sorted union of services across all three
@@ -253,7 +230,6 @@ func GetRecentReportToEntries(ctx context.Context, d *gorm.DB, service string, l
 func GetTopViolatedDirectives(ctx context.Context, d *gorm.DB, service string, limit int) ([]DirectiveCount, error) {
 	cutoff := time.Now().AddDate(0, -1, 0)
 	cspTypes := []string{reportTypeCSPViolation, reportTypeCSP}
-	const directiveExpr = "COALESCE(NULLIF(violated_directive, ''), effective_directive)"
 	const whereClause = "service = ? AND created_at >= ? AND report_type IN ? AND " + directiveExpr + " != ''"
 
 	var srResults []DirectiveCount
@@ -286,18 +262,5 @@ func GetTopViolatedDirectives(ctx context.Context, d *gorm.DB, service string, l
 		merged[r.Directive] += r.Count
 	}
 
-	results := make([]DirectiveCount, 0, len(merged))
-	for directive, count := range merged {
-		results = append(results, DirectiveCount{Directive: directive, Count: count})
-	}
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Count != results[j].Count {
-			return results[i].Count > results[j].Count
-		}
-		return results[i].Directive < results[j].Directive
-	})
-	if len(results) > limit {
-		results = results[:limit]
-	}
-	return results, nil
+	return rankDirectives(merged, limit), nil
 }

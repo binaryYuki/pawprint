@@ -212,13 +212,13 @@ func TestNetworkSummaryWeighting(t *testing.T) {
 	}
 	flushIngest(t, ingest)
 
-	s, err := db.GetNetworkSummary(context.Background(), pgDB, "api")
+	s, err := db.GetNetworkSummary(context.Background(), pgDB, "api", db.ParseWindow("24h"))
 	if err != nil {
 		t.Fatalf("GetNetworkSummary() error = %v", err)
 	}
 	// Two sampled successes at 1% stand for 200 requests, plus one failure.
-	if s.Requests < 200.9 || s.Requests > 201.1 || s.OK < 199.9 || s.OK > 200.1 {
-		t.Errorf("requests %.2f ok %.2f, want 201 and 200", s.Requests, s.OK)
+	if s.Requests < 200.9 || s.Requests > 201.1 || s.Failed < 0.9 || s.Failed > 1.1 {
+		t.Errorf("requests %.2f failed %.2f, want 201 and 1", s.Requests, s.Failed)
 	}
 	if len(s.ByType) != 1 || s.ByType[0].Key != "tcp.timed_out" || s.ByType[0].Reports != 1 {
 		t.Errorf("ByType = %+v", s.ByType)
@@ -226,8 +226,11 @@ func TestNetworkSummaryWeighting(t *testing.T) {
 	if len(s.ByPhase) != 1 || s.ByPhase[0].Key != "connection" {
 		t.Errorf("ByPhase = %+v", s.ByPhase)
 	}
-	if len(s.RecentFailures) != 1 || s.AvgElapsedOK != 40 || s.AvgElapsedFailed != 30000 {
-		t.Errorf("recent %d, elapsed ok %.0f failed %.0f", len(s.RecentFailures), s.AvgElapsedOK, s.AvgElapsedFailed)
+	if len(s.RecentFailures) != 1 || s.Elapsed == nil || s.Elapsed.P50 != 40 || s.Elapsed.P99 != 40 {
+		t.Errorf("recent %d, elapsed %+v, want 1 and 40 ms", len(s.RecentFailures), s.Elapsed)
+	}
+	if len(s.Buckets) != 1 || len(s.Buckets[0].Bucket) != len("2006-01-02T15:00:00Z") {
+		t.Errorf("buckets = %+v, want one hourly bucket", s.Buckets)
 	}
 
 	if rec := request(h, http.MethodGet, "/api/network/api", "", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"by_type"`) {
@@ -252,14 +255,14 @@ func TestNetworkSummaryNonFailures(t *testing.T) {
 	flushIngest(t, ingest)
 	ctx := context.Background()
 
-	s, err := db.GetNetworkSummary(ctx, pgDB, "api")
+	s, err := db.GetNetworkSummary(ctx, pgDB, "api", db.ParseWindow("24h"))
 	if err != nil {
 		t.Fatalf("GetNetworkSummary() error = %v", err)
 	}
 	// One sampled success at 1% stands for 100 requests; the abandoned
 	// request and the 304 add two more successes, and two requests failed.
-	if s.Requests < 103.9 || s.Requests > 104.1 || s.OK < 101.9 || s.OK > 102.1 {
-		t.Errorf("requests %.2f ok %.2f, want 104 and 102", s.Requests, s.OK)
+	if s.Requests < 103.9 || s.Requests > 104.1 || s.Failed < 1.9 || s.Failed > 2.1 {
+		t.Errorf("requests %.2f failed %.2f, want 104 and 2", s.Requests, s.Failed)
 	}
 	var types []string
 	for _, b := range s.ByType {
@@ -274,14 +277,14 @@ func TestNetworkSummaryNonFailures(t *testing.T) {
 			t.Errorf("recent failures include %s %d", f.NELType, f.StatusCode)
 		}
 	}
-	// The abandoned request's 5 s must not skew either latency.
-	if len(s.RecentFailures) != 2 || s.AvgElapsedOK != 40 || s.AvgElapsedFailed != 15035 {
-		t.Errorf("recent %d, elapsed ok %.0f failed %.0f", len(s.RecentFailures), s.AvgElapsedOK, s.AvgElapsedFailed)
+	// The abandoned request's 5 s must not skew the latency of successes.
+	if len(s.RecentFailures) != 2 || s.Elapsed == nil || s.Elapsed.P99 != 40 {
+		t.Errorf("recent %d, elapsed %+v, want 2 and 40 ms", len(s.RecentFailures), s.Elapsed)
 	}
 
 	all, err := db.GetAllServicesNetwork(ctx, pgDB)
-	if err != nil || all["api"].OK < 101.9 || all["api"].OK > 102.1 {
-		t.Errorf("GetAllServicesNetwork() = %+v, %v; want 102 ok", all["api"], err)
+	if err != nil || all["api"].Failed < 1.9 || all["api"].Failed > 2.1 {
+		t.Errorf("GetAllServicesNetwork() = %+v, %v; want 2 failed", all["api"], err)
 	}
 
 	counts, err := db.GetReportCounts(ctx, pgDB, "api")
@@ -331,7 +334,7 @@ func TestNetworkFailureClientIP(t *testing.T) {
 	}
 	flushIngest(t, ingest)
 
-	s, err := db.GetNetworkSummary(context.Background(), pgDB, "api")
+	s, err := db.GetNetworkSummary(context.Background(), pgDB, "api", db.ParseWindow("24h"))
 	if err != nil {
 		t.Fatalf("GetNetworkSummary() error = %v", err)
 	}
@@ -342,5 +345,55 @@ func TestNetworkFailureClientIP(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, []string{"", "198.51.100.7"}) {
 		t.Errorf("client IPs = %q, want one 198.51.100.7 and one empty", got)
+	}
+}
+
+// A 4xx is the request's fault, not the server's: it is counted and listed
+// apart and leaves the success rate alone. The report's own fields beyond
+// the typed ones are kept.
+func TestNetworkClientErrorsAndExtras(t *testing.T) {
+	const (
+		notFound  = `{"type":"network-error","age":0,"url":"https://api.example.com/v1/missing","user_agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36","body":{"type":"http.error","phase":"application","elapsed_time":12,"sampling_fraction":1,"method":"GET","protocol":"h2","server_ip":"203.0.113.1","status_code":404,"referrer":"https://example.com/app"}}`
+		serverErr = `{"type":"network-error","age":120000,"url":"https://api.example.com/v1/pay","user_agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0","body":{"type":"http.error","phase":"application","elapsed_time":70,"sampling_fraction":1,"method":"POST","protocol":"h3","server_ip":"203.0.113.9","status_code":502,"referrer":"https://example.com/checkout","request_headers":{"X-Trace":["abc"]},"response_headers":{"CF-Ray":["7d1-SIN"]}}}`
+	)
+	h, pgDB, _, ingest := newKindTestRouter(t)
+	body := "[" + nelOK + "," + notFound + "," + serverErr + "]"
+	if rec := request(h, http.MethodPost, "/report/api", "application/reports+json", body); rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	flushIngest(t, ingest)
+
+	s, err := db.GetNetworkSummary(context.Background(), pgDB, "api", db.ParseWindow("7d"))
+	if err != nil {
+		t.Fatalf("GetNetworkSummary() error = %v", err)
+	}
+	if s.Failed != 1 || s.ClientErrors != 1 || s.Requests < 101.9 || s.Requests > 102.1 {
+		t.Errorf("failed %.0f client errors %.0f requests %.2f, want 1, 1 and 102", s.Failed, s.ClientErrors, s.Requests)
+	}
+	if len(s.RecentFailures) != 1 || len(s.RecentClientErrors) != 1 || s.RecentClientErrors[0].StatusCode != 404 {
+		t.Fatalf("recent failures %+v, client errors %+v", s.RecentFailures, s.RecentClientErrors)
+	}
+	var statuses []string
+	for _, b := range s.ByStatus {
+		statuses = append(statuses, b.Key)
+	}
+	slices.Sort(statuses)
+	if !slices.Equal(statuses, []string{"404", "502"}) {
+		t.Errorf("statuses = %q, want 404 and 502", statuses)
+	}
+	if len(s.ByBrowser) != 1 || s.ByBrowser[0].Key != "Edge 131" || len(s.ByServerIP) != 1 || len(s.ByReferrer) != 1 {
+		t.Errorf("by browser %+v, server ip %+v, referrer %+v", s.ByBrowser, s.ByServerIP, s.ByReferrer)
+	}
+
+	f := s.RecentFailures[0]
+	if f.Referrer != "https://example.com/checkout" || !strings.Contains(f.Headers, "CF-Ray") || !strings.Contains(f.Headers, "X-Trace") {
+		t.Errorf("referrer %q headers %q", f.Referrer, f.Headers)
+	}
+	if !strings.Contains(string(f.RawJSON), "response_headers") {
+		t.Errorf("raw JSON lost the fields the parser does not name: %s", f.RawJSON)
+	}
+	// The report said its event was two minutes old.
+	if age := time.Since(f.CreatedAt); age < 110*time.Second || age > 5*time.Minute {
+		t.Errorf("created %s ago, want about two minutes", age)
 	}
 }

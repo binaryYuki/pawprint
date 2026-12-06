@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { BarChart, BarList, Sparkline, StatusStrip } from '@/components/charts'
 import { CopyButton, CopyText } from '@/components/copy'
 import { DataTable, type Features } from '@/components/data-table'
+import { Detail } from '@/components/detail'
 import { Page, Section, Skeleton } from '@/components/layout'
 import { SelfReport } from '@/components/self-report'
 import { Alert } from '@/components/ui/alert'
@@ -14,29 +15,37 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle, Empty, Stat } from '@/components/ui/card'
 import { Confirm } from '@/components/ui/confirm'
+import { Segmented } from '@/components/ui/segmented'
 import { Tooltip } from '@/components/ui/tooltip'
 import {
   networkQuery,
   projectQuery,
   reportsQuery,
   vitalsQuery,
+  type Breakdown,
   type NetworkSummary,
   type ProjectInfo,
+  type Range,
+  type ReportIssue,
   type ReportToEntry,
   type Reports,
   type SecurityReport,
   type Vitals,
 } from '@/lib/api'
 import {
+  bucketAxis,
+  bucketLabel,
+  dispositionLabel,
   formatCount,
   formatMs,
   formatPercent,
   formatTime,
   formatVital,
-  lastDays,
+  maskIP,
   METRICS,
   nelLabel,
   phaseLabel,
+  RANGES,
   rateSuccess,
   rateVital,
   RATINGS,
@@ -46,52 +55,63 @@ import {
 
 const route = getRouteApi('/view/$service')
 
+const RANGE_OPTIONS = (Object.keys(RANGES) as Range[]).map((value) => ({ value, label: RANGES[value].label }))
+
 export function ProjectPage() {
   const { service } = route.useParams()
-  const { error, flushed } = route.useSearch()
+  const { error, flushed, range = '30d' } = route.useSearch()
+  const navigate = route.useNavigate()
+  const [extensions, setExtensions] = useState(false)
+
   const project = useQuery(projectQuery(service))
   const info = project.data
   const isSite = info?.kind !== 'api'
 
-  const network = useQuery(networkQuery(service))
-  const vitals = useQuery({ ...vitalsQuery(service), enabled: !!info && isSite })
-  const reports = useQuery({ ...reportsQuery(service), enabled: !!info && isSite })
+  // Changing the range keeps the previous numbers on screen until the new
+  // ones arrive, instead of collapsing the page to placeholders.
+  const keep = <T,>(previous: T | undefined) => previous
+  const network = useQuery({ ...networkQuery(service, range), placeholderData: keep })
+  const vitals = useQuery({ ...vitalsQuery(service, range), enabled: !!info && isSite, placeholderData: keep })
+  const reports = useQuery({
+    ...reportsQuery(service, range, extensions),
+    enabled: !!info && isSite,
+    placeholderData: keep,
+  })
 
   // A project with no data yet most needs the setup instructions.
   const settled = !!info && !network.isPending && (!isSite || (!vitals.isPending && !reports.isPending))
-  const hasData =
-    hasNetwork(network.data) || !!vitals.data?.averages?.length || hasReports(reports.data)
-
+  const hasData = hasNetwork(network.data) || !!vitals.data?.stats?.length || hasReports(reports.data)
   const showNetwork = !isSite || network.isError || hasNetwork(network.data)
 
   return (
-    <Page
-      user={info?.user}
-      crumb={
-        <>
-          <span className="truncate font-medium">{service}</span>
-        </>
-      }
-    >
+    <Page user={info?.user} crumb={<span className="truncate font-medium">{service}</span>}>
       <SelfReport url={info?.self_report_url} />
-      <header className="mb-6">
-        <div className="flex items-center gap-3">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">{service}</h1>
-          {!info ? null : info.kind === 'api' ? (
-            <Tooltip content="只接收网络错误（NEL）报告">
-              <Badge tone="violet">纯 API</Badge>
-            </Tooltip>
-          ) : (
-            <Badge>网站</Badge>
-          )}
+      <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3">
+            <h1 className="truncate text-2xl font-semibold tracking-tight">{service}</h1>
+            {!info ? null : info.kind === 'api' ? (
+              <Tooltip content="只接收网络错误（NEL）报告">
+                <Badge tone="violet">纯 API</Badge>
+              </Tooltip>
+            ) : (
+              <Badge>网站</Badge>
+            )}
+          </div>
+          <p className="mt-1 text-sm text-slate-11">
+            {!info
+              ? ' '
+              : info.kind === 'api'
+                ? '浏览器对这个 API 的请求成功率，来自网络错误日志（NEL）。'
+                : '真实用户的性能指标、浏览器报告和网络状况。'}
+          </p>
         </div>
-        <p className="mt-1 text-sm text-slate-11">
-          {!info
-            ? '\u00a0'
-            : info.kind === 'api'
-              ? '浏览器对这个 API 的请求成功率，来自网络错误日志（NEL）。'
-              : '真实用户的性能指标、浏览器报告和网络状况。'}
-        </p>
+        <Segmented
+          label="时间范围"
+          value={range}
+          options={RANGE_OPTIONS}
+          onChange={(next) => void navigate({ search: (prev) => ({ ...prev, range: next }), replace: true })}
+        />
       </header>
 
       {info ? (
@@ -136,11 +156,16 @@ export function ProjectPage() {
           </div>
         ) : (
           <>
-            <Network kind={info.kind} query={network} />
+            <Network kind={info.kind} range={range} query={network} />
             {isSite ? (
               <>
-                <VitalsSection query={vitals} />
-                <ReportsSection query={reports} />
+                <VitalsSection range={range} query={vitals} />
+                <ReportsSection
+                  range={range}
+                  query={reports}
+                  extensions={extensions}
+                  onExtensions={setExtensions}
+                />
               </>
             ) : null}
             <Setup info={info} openWhenEmpty={settled && !hasData} />
@@ -154,9 +179,14 @@ export function ProjectPage() {
 
 const hasNetwork = (d: NetworkSummary | undefined) => !!d && d.requests > 0
 const hasReports = (d: Reports | undefined) =>
-  !!d && (!!d.counts?.length || !!d.recent_reports?.length || !!d.recent_report_to?.length)
+  !!d && (!!d.counts?.length || !!d.recent_reports?.length || !!d.recent_report_to?.length || d.extensions > 0)
 
-type Query<T> = { data: T | undefined; isPending: boolean; isError: boolean }
+type Query<T> = { data: T | undefined; isPending: boolean; isError: boolean; isPlaceholderData: boolean }
+
+const rangeNote = (range: Range) => '近 ' + RANGES[range].label
+
+/** Dims a section while a newly picked range is still loading. */
+const stale = (q: { isPlaceholderData: boolean }) => (q.isPlaceholderData ? 'opacity-60 transition-opacity' : '')
 
 // ---- Network (NEL) --------------------------------------------------------
 
@@ -180,10 +210,7 @@ const failureColumns = failureColumn.columns([
     id: 'where',
     header: '地址',
     cell: (c) => (
-      <span
-        className="text-slate-11"
-        title={c.getValue() + (c.row.original.server_ip ? ' → ' + c.row.original.server_ip : '')}
-      >
+      <span className="text-slate-11" title={c.getValue()}>
         {c.getValue()}
       </span>
     ),
@@ -193,7 +220,7 @@ const failureColumns = failureColumn.columns([
     header: '请求者 IP',
     cell: (c) =>
       c.getValue() ? (
-        <CopyText text={c.getValue()} className="font-mono text-xs text-slate-11" />
+        <CopyText text={c.getValue()} display={maskIP(c.getValue())} className="font-mono text-xs text-slate-11" />
       ) : (
         <span className="text-slate-10">—</span>
       ),
@@ -204,89 +231,172 @@ const failureColumns = failureColumn.columns([
     cell: (c) => <span className="text-slate-11">{c.getValue() ? formatMs(c.getValue()) : '—'}</span>,
   }),
 ])
-const failureWidths = { created_at: 'w-36', error: 'w-52', client_ip: 'w-44', elapsed: 'w-24' }
+const failureWidths = { created_at: 'w-36', error: 'w-52', client_ip: 'w-36', elapsed: 'w-24' }
 
-function Network({ kind, query }: { kind: ProjectInfo['kind']; query: Query<NetworkSummary> }) {
+/** The other ways to slice failures, one at a time. */
+const DIMENSIONS = [
+  { key: 'by_status', label: '状态码', show: (k: string) => 'HTTP ' + k },
+  { key: 'by_server_ip', label: '服务器 IP', show: (k: string) => k },
+  { key: 'by_protocol', label: '协议', show: (k: string) => k },
+  { key: 'by_browser', label: '浏览器', show: (k: string) => k },
+  { key: 'by_referrer', label: '来源页面', show: (k: string) => k },
+] as const satisfies { key: keyof NetworkSummary; label: string; show: (k: string) => string }[]
+
+function Network({ kind, range, query }: { kind: ProjectInfo['kind']; range: Range; query: Query<NetworkSummary> }) {
   const data = query.data
+  const [list, setList] = useState<'failed' | 'client'>('failed')
+  const [dimension, setDimension] = useState<(typeof DIMENSIONS)[number]['key']>('by_status')
+  const [open, setOpen] = useState<ReportToEntry | null>(null)
   const failures = useMemo(() => data?.recent_failures ?? [], [data])
+  const clientErrors = useMemo(() => data?.recent_client_errors ?? [], [data])
 
   // A website without NEL data does not need the panel at all.
   if (kind !== 'api' && !query.isError && !hasNetwork(data)) return null
 
+  const rows = list === 'failed' ? failures : clientErrors
+  const active = DIMENSIONS.find((d) => d.key === dimension) ?? DIMENSIONS[0]
+  const bars = (items: Breakdown[] | null, show: (k: string) => string) =>
+    (items ?? []).map((r) => ({ label: show(r.key) || '—', count: r.reports }))
+
   return (
-    <Section id="network" title="网络" note="近 30 天，按浏览器采样率估算">
+    <Section id="network" title="网络" note={rangeNote(range) + '，按浏览器采样率估算'}>
       {query.isError ? (
         <Alert tone="error">网络数据加载失败，请刷新重试。</Alert>
       ) : query.isPending ? (
         <Skeleton className="h-48" />
       ) : !data || !hasNetwork(data) ? (
         <Empty>
-          还没有收到网络报告。按下面的接入方法给 API 的响应加上 NEL 头，之后浏览器对它的请求会被抽样上报。
+          这段时间没有收到网络报告。按下面的接入方法给响应加上 NEL 头，之后浏览器对它的请求会被抽样上报。
         </Empty>
       ) : (
-        <div className="space-y-3">
+        <div className={'space-y-3 ' + stale(query)}>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="成功率">
-              <span style={{ color: rateSuccess(data.ok / data.requests).ink }}>
-                {formatPercent(data.ok / data.requests)}
+            <Stat label="成功率" hint="4xx 不计入失败">
+              <span style={{ color: rateSuccess(1 - data.failed / data.requests).ink }}>
+                {formatPercent(1 - data.failed / data.requests)}
               </span>
             </Stat>
             <Stat
               label="估算请求数"
-              hint={'收到 ' + formatCount((data.days ?? []).reduce((n, d) => n + d.reports, 0)) + ' 条报告'}
+              hint={'收到 ' + formatCount((data.buckets ?? []).reduce((n, b) => n + b.reports, 0)) + ' 条报告'}
             >
               {formatCount(data.requests)}
             </Stat>
-            <Stat label="成功请求平均耗时">
-              {data.avg_elapsed_ok ? formatMs(data.avg_elapsed_ok) : '—'}
+            <Stat
+              label="失败请求"
+              hint={'另有 ' + formatCount(data.client_errors) + ' 次 4xx 客户端错误'}
+            >
+              {formatCount(data.failed)}
             </Stat>
-            <Stat label="失败请求平均耗时">
-              {data.avg_elapsed_failed ? formatMs(data.avg_elapsed_failed) : '—'}
+            <Stat
+              label="成功请求耗时 P50"
+              hint={data.elapsed ? 'P95 ' + formatMs(data.elapsed.p95) + ' · P99 ' + formatMs(data.elapsed.p99) : undefined}
+            >
+              {data.elapsed ? formatMs(data.elapsed.p50) : '—'}
             </Stat>
           </div>
 
           <Card className="p-4">
-            <SuccessChart days={data.days ?? []} />
+            <SuccessChart range={range} buckets={data.buckets ?? []} />
           </Card>
 
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <Card className="p-4">
               <CardTitle className="mb-3">失败类型</CardTitle>
-              <BarList
-                color="bg-red-9"
-                empty="没有失败"
-                rows={(data.by_type ?? []).map((r) => ({ label: nelLabel(r.key), count: r.reports }))}
-              />
+              <BarList color="bg-red-9" empty="没有失败" rows={bars(data.by_type, nelLabel)} />
             </Card>
             <Card className="p-4">
               <CardTitle className="mb-3">失败阶段</CardTitle>
-              <BarList
-                color="bg-red-9"
-                empty="没有失败"
-                rows={(data.by_phase ?? []).map((r) => ({ label: phaseLabel(r.key), count: r.reports }))}
-              />
+              <BarList color="bg-red-9" empty="没有失败" rows={bars(data.by_phase, phaseLabel)} />
             </Card>
             <Card className="p-4">
               <CardTitle className="mb-3">失败最多的地址</CardTitle>
-              <BarList
-                color="bg-red-9"
-                empty="没有失败"
-                rows={(data.by_url ?? []).map((r) => ({ label: r.key || '—', count: r.reports }))}
-              />
+              <BarList color="bg-red-9" empty="没有失败" rows={bars(data.by_url, (k) => k)} />
             </Card>
           </div>
 
+          <Card className="p-4">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <CardTitle>
+                {dimension === 'by_status' ? '失败与 4xx，按' : '失败，按'}
+                {active.label}
+              </CardTitle>
+              <Segmented
+                label="分组维度"
+                value={dimension}
+                onChange={setDimension}
+                options={DIMENSIONS.map((d) => ({ value: d.key, label: d.label }))}
+              />
+            </div>
+            <BarList
+              color={dimension === 'by_status' ? 'bg-amber-9' : 'bg-red-9'}
+              empty="没有数据。浏览器、来源页面只有新收到的报告才有。"
+              rows={bars(data[active.key], active.show)}
+            />
+          </Card>
+
           <Card className="overflow-hidden">
-            <CardTitle className="px-4 py-3">最近的失败</CardTitle>
-            {failures.length ? (
-              <DataTable data={failures} columns={failureColumns} widths={failureWidths} className="min-w-[52rem]" />
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <CardTitle>最近的报告</CardTitle>
+              <Segmented
+                label="报告类别"
+                value={list}
+                onChange={setList}
+                options={[
+                  { value: 'failed', label: '失败 ' + failures.length },
+                  { value: 'client', label: '4xx 客户端错误 ' + clientErrors.length },
+                ]}
+              />
+            </div>
+            {rows.length ? (
+              <DataTable
+                data={rows}
+                columns={failureColumns}
+                widths={failureWidths}
+                onRowClick={setOpen}
+                className="min-w-[52rem]"
+              />
             ) : (
-              <p className="border-t border-slate-6 px-4 py-3 text-sm text-slate-10">没有失败。</p>
+              <p className="border-t border-slate-6 px-4 py-3 text-sm text-slate-10">
+                {list === 'failed' ? '没有失败。' : '没有 4xx 客户端错误。'}
+              </p>
             )}
           </Card>
         </div>
       )}
+      {open ? <NetworkDetail entry={open} onClose={() => setOpen(null)} /> : null}
     </Section>
+  )
+}
+
+function NetworkDetail({ entry: e, onClose }: { entry: ReportToEntry; onClose: () => void }) {
+  return (
+    <Detail
+      title={nelLabel(e.nel_type) + (e.status_code ? ' ' + e.status_code : '')}
+      onClose={onClose}
+      fields={[
+        ['时间', new Date(e.created_at).toLocaleString('zh-CN')],
+        ['类型', e.nel_type],
+        ['阶段', e.phase ? phaseLabel(e.phase) : ''],
+        ['状态码', e.status_code],
+        ['请求', (e.method ? e.method + ' ' : '') + (e.document_uri ?? '')],
+        ['来源页面', e.referrer],
+        ['协议', e.protocol],
+        ['耗时', e.elapsed_time ? formatMs(e.elapsed_time) : ''],
+        ['采样率', e.sampling_fraction],
+        ['服务器 IP', e.server_ip],
+        [
+          '请求者 IP',
+          e.client_ip ? <CopyText text={e.client_ip} display={maskIP(e.client_ip)} className="font-mono" /> : '',
+        ],
+        ['浏览器', e.browser],
+        ['User-Agent', e.user_agent],
+      ]}
+      blocks={[
+        ['请求与响应头', e.headers],
+        ['原始报告', e.raw_json],
+      ]}
+    />
   )
 }
 
@@ -297,24 +407,32 @@ const SUCCESS_LEGEND = [
   { label: '无数据', color: 'var(--mark-none)' },
 ]
 
-/** One pill per day, coloured by that day's success rate. */
-function SuccessChart({ days }: { days: NetworkSummary['days'] & object }) {
-  const axis = lastDays(30)
-  const byDay = new Map(days.map((d) => [d.day, d]))
-  const pills = axis.map((day) => {
-    const d = byDay.get(day)
-    if (!d || !d.requests) return { tip: day + '：无数据' }
-    const rate = d.ok / d.requests
+/** One pill per hour or day, coloured by its success rate. */
+function SuccessChart({ range, buckets }: { range: Range; buckets: NonNullable<NetworkSummary['buckets']> }) {
+  const axis = bucketAxis(range)
+  const byBucket = new Map(buckets.map((b) => [b.bucket, b]))
+  const pills = axis.map((key) => {
+    const b = byBucket.get(key)
+    if (!b || !b.requests) return { tip: bucketLabel(key) + '：无数据' }
+    const rate = 1 - b.failed / b.requests
     return {
-      tip: day + '：成功率 ' + formatPercent(rate) + '，估算 ' + formatCount(d.requests) + ' 次请求',
+      tip:
+        bucketLabel(key) +
+        '：成功率 ' +
+        formatPercent(rate) +
+        '，估算 ' +
+        formatCount(b.requests) +
+        ' 次请求' +
+        (b.client_errors ? '，4xx ' + formatCount(b.client_errors) + ' 次' : ''),
       color: rateSuccess(rate).color,
     }
   })
+  const title = RANGES[range].hourly ? '每小时成功率' : '每日成功率'
   return (
-    <StatusStrip days={pills} label="每日成功率" from={axis[0] ?? ''} legend={SUCCESS_LEGEND}>
+    <StatusStrip days={pills} label={title} from={bucketLabel(axis[0] ?? '')} legend={SUCCESS_LEGEND}>
       {(readout) => (
         <div className="flex items-baseline justify-between gap-3">
-          <CardTitle>每日成功率</CardTitle>
+          <CardTitle>{title}</CardTitle>
           <span aria-hidden="true" className="truncate text-xs text-slate-11">
             {readout}
           </span>
@@ -326,24 +444,25 @@ function SuccessChart({ days }: { days: NetworkSummary['days'] & object }) {
 
 // ---- Web Vitals -----------------------------------------------------------
 
-function VitalsSection({ query }: { query: Query<Vitals> }) {
+function VitalsSection({ range, query }: { range: Range; query: Query<Vitals> }) {
   const data = query.data
-  const averages = new Map((data?.averages ?? []).map((a) => [a.name, a.value]))
+  const stats = new Map((data?.stats ?? []).map((s) => [s.name, s]))
   return (
-    <Section id="vitals" title="性能指标" note="数值为近 28 天平均，曲线为近 90 天每日走势">
+    <Section
+      id="vitals"
+      title="性能指标"
+      note={rangeNote(range) + '的第 75 百分位（P75），曲线为每' + (RANGES[range].hourly ? '小时' : '日') + ' P75'}
+    >
       {query.isError ? (
         <Alert tone="error">性能指标加载失败，请刷新重试。</Alert>
       ) : query.isPending ? (
         <Skeleton className="h-36" />
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <div className={'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 ' + stale(query)}>
           {METRICS.map((metric) => {
-            const value = averages.get(metric)
-            const rating = value === undefined ? null : rateVital(metric, value)
-            const series = (data?.summaries ?? [])
-              .filter((s) => s.name === metric)
-              .sort((a, b) => a.day.localeCompare(b.day))
-              .map((s) => s.value)
+            const stat = stats.get(metric)
+            const rating = stat ? rateVital(metric, stat.p75) : null
+            const series = (data?.series ?? []).filter((s) => s.name === metric).map((s) => s.value)
             return (
               <Card key={metric} className="p-4">
                 <div className="flex items-baseline justify-between gap-2">
@@ -351,7 +470,7 @@ function VitalsSection({ query }: { query: Query<Vitals> }) {
                   <span className="truncate text-xs text-slate-10">{VITALS[metric].label}</span>
                 </div>
                 <div className={'mt-2 text-2xl font-semibold tracking-tight ' + (rating ? '' : 'text-slate-9')}>
-                  {value === undefined ? '—' : formatVital(metric, value)}
+                  {stat ? formatVital(metric, stat.p75) : '—'}
                 </div>
                 {rating ? (
                   <Badge tone={rating.tone} className="mt-1">
@@ -360,7 +479,20 @@ function VitalsSection({ query }: { query: Query<Vitals> }) {
                 ) : (
                   <span className="mt-1 inline-block text-xs text-slate-10">暂无数据</span>
                 )}
-                <p className="mt-2 text-xs text-slate-10">良好 ≤ {formatVital(metric, VITALS[metric].good)}</p>
+                <dl className="mt-2 space-y-0.5 text-xs text-slate-10">
+                  <div className="flex justify-between gap-2">
+                    <dt>P99</dt>
+                    <dd className={stat ? 'text-slate-11' : ''}>{stat ? formatVital(metric, stat.p99) : '—'}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt>良好</dt>
+                    <dd>≤ {formatVital(metric, VITALS[metric].good)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt>样本</dt>
+                    <dd>{stat ? formatCount(stat.count) : '—'}</dd>
+                  </div>
+                </dl>
                 <Sparkline values={series} color={rating ? rating.color : 'var(--slate-8)'} />
               </Card>
             )
@@ -378,28 +510,60 @@ interface ReportRow {
   key: string
   created_at: string
   type: string
+  disposition: string | null
   what: string
   where: string
+  source: ReportToEntry | SecurityReport
+}
+
+/** What happened, in a line: the directive and what it blocked, or the
+ *  browser's own message. */
+function summarize(r: {
+  violated_directive?: string
+  effective_directive?: string
+  directive?: string
+  blocked_uri?: string
+  message?: string
+  nel_type?: string
+  status_code?: number
+}) {
+  const directive = r.directive || r.violated_directive || r.effective_directive
+  if (directive) return r.blocked_uri ? directive + ' 拦截了 ' + r.blocked_uri : directive
+  if (r.message) return r.message
+  if (r.blocked_uri) return r.blocked_uri
+  if (r.nel_type) return nelLabel(r.nel_type) + (r.status_code ? ' ' + r.status_code : '')
+  if (r.status_code) return 'HTTP ' + r.status_code
+  return '—'
 }
 
 function describe(r: ReportToEntry | SecurityReport, key: string): ReportRow {
-  const directive = r.violated_directive || r.effective_directive
-  let what = '—'
-  if (directive) what = r.blocked_uri ? directive + ' 拦截了 ' + r.blocked_uri : directive
-  else if ('message' in r && r.message) what = r.message
-  else if (r.blocked_uri) what = r.blocked_uri
-  else if ('nel_type' in r && r.nel_type) what = nelLabel(r.nel_type) + (r.status_code ? ' ' + r.status_code : '')
-  else if (r.status_code) what = 'HTTP ' + r.status_code
-
   let where = r.document_uri || ('url' in r && r.url) || '—'
   if (r.source_file) where = r.source_file + (r.line_number ? ':' + r.line_number : '')
-  return { key, created_at: r.created_at, type: typeLabel(r.report_type), what, where }
+  return {
+    key,
+    created_at: r.created_at,
+    type: typeLabel(r.report_type),
+    disposition: dispositionLabel(r.disposition),
+    what: summarize(r),
+    where,
+    source: r,
+  }
 }
+
+const TypeCell = ({ type, disposition }: { type: string; disposition: string | null }) => (
+  <span className="flex items-center gap-2">
+    <span className="truncate">{type}</span>
+    {disposition ? <Badge tone={disposition === '仅报告' ? 'neutral' : 'red'}>{disposition}</Badge> : null}
+  </span>
+)
 
 const reportColumn = createColumnHelper<Features, ReportRow>()
 const reportColumns = reportColumn.columns([
   reportColumn.accessor('created_at', { header: '时间', cell: (c) => <Time iso={c.getValue()} /> }),
-  reportColumn.accessor('type', { header: '类型' }),
+  reportColumn.accessor('type', {
+    header: '类型',
+    cell: (c) => <TypeCell type={c.getValue()} disposition={c.row.original.disposition} />,
+  }),
   reportColumn.accessor('what', {
     header: '内容',
     cell: (c) => <span title={c.getValue()}>{c.getValue()}</span>,
@@ -413,10 +577,51 @@ const reportColumns = reportColumn.columns([
     ),
   }),
 ])
-const reportWidths = { created_at: 'w-36', type: 'w-28' }
+const reportWidths = { created_at: 'w-36', type: 'w-44' }
 
-function ReportsSection({ query }: { query: Query<Reports> }) {
+const issueColumn = createColumnHelper<Features, ReportIssue>()
+const issueColumns = issueColumn.columns([
+  issueColumn.accessor((r) => typeLabel(r.report_type), {
+    id: 'type',
+    header: '类型',
+    cell: (c) => <TypeCell type={c.getValue()} disposition={dispositionLabel(c.row.original.disposition)} />,
+  }),
+  issueColumn.accessor((r) => summarize(r), {
+    id: 'what',
+    header: '问题',
+    cell: (c) => <span title={c.getValue()}>{c.getValue()}</span>,
+  }),
+  issueColumn.accessor((r) => r.source_file || '—', {
+    id: 'where',
+    header: '来源文件',
+    cell: (c) => (
+      <span className="text-slate-11" title={c.getValue()}>
+        {c.getValue()}
+      </span>
+    ),
+  }),
+  issueColumn.accessor('count', {
+    header: '次数',
+    cell: (c) => <span className="font-medium">{formatCount(c.getValue())}</span>,
+  }),
+  issueColumn.accessor('last_seen', { header: '最近出现', cell: (c) => <Time iso={c.getValue()} /> }),
+])
+const issueWidths = { type: 'w-44', count: 'w-20', last_seen: 'w-36' }
+
+function ReportsSection({
+  range,
+  query,
+  extensions,
+  onExtensions,
+}: {
+  range: Range
+  query: Query<Reports>
+  extensions: boolean
+  onExtensions: (show: boolean) => void
+}) {
   const data = query.data
+  const [open, setOpen] = useState<ReportRow | null>(null)
+  const issues = useMemo(() => data?.issues ?? [], [data])
   const recent = useMemo(
     () =>
       [
@@ -424,43 +629,59 @@ function ReportsSection({ query }: { query: Query<Reports> }) {
         ...(data?.recent_report_to ?? []).map((r) => describe(r, 'r' + r.id)),
       ]
         .sort((a, b) => b.created_at.localeCompare(a.created_at))
-        .slice(0, 20),
+        .slice(0, 50),
     [data],
   )
 
   const counts = data?.counts ?? []
   const total = counts.reduce((n, c) => n + c.count, 0)
-  const perDay = new Map<string, number>()
+  const perBucket = new Map<string, number>()
   const perType = new Map<string, number>()
   for (const c of counts) {
-    perDay.set(c.day, (perDay.get(c.day) ?? 0) + c.count)
-    perType.set(c.report_type, (perType.get(c.report_type) ?? 0) + c.count)
+    perBucket.set(c.bucket, (perBucket.get(c.bucket) ?? 0) + c.count)
+    // The legacy and current CSP formats are the same thing to a reader.
+    const type = typeLabel(c.report_type)
+    perType.set(type, (perType.get(type) ?? 0) + c.count)
   }
-  // Empty days are kept so the time axis stays even.
-  const axis = lastDays(90)
-  const peak = Math.max(1, ...axis.map((d) => perDay.get(d) ?? 0))
+  // Empty buckets are kept so the time axis stays even.
+  const axis = bucketAxis(range)
+  const peak = Math.max(1, ...axis.map((b) => perBucket.get(b) ?? 0))
   const directives = data?.top_directives ?? []
+  const unit = RANGES[range].hourly ? '小时' : '天'
 
   return (
-    <Section id="reports" title="浏览器报告" note="近 90 天">
+    <Section id="reports" title="浏览器报告" note={rangeNote(range)}>
       {query.isError ? (
         <Alert tone="error">浏览器报告加载失败，请刷新重试。</Alert>
       ) : query.isPending ? (
         <Skeleton className="h-48" />
-      ) : !hasReports(data) ? (
-        <Empty>还没有收到浏览器报告。</Empty>
+      ) : !data || !hasReports(data) ? (
+        <Empty>这段时间没有收到浏览器报告。</Empty>
       ) : (
-        <div className="space-y-3">
+        <div className={'space-y-3 ' + stale(query)}>
+          {data.extensions > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-6 bg-slate-3 px-3 py-2 text-sm">
+              <span>
+                {extensions
+                  ? '正在显示全部报告，其中 ' + formatCount(data.extensions) + ' 条由浏览器扩展引起。'
+                  : '已隐藏 ' + formatCount(data.extensions) + ' 条由浏览器扩展引起的报告，它们与网站本身的策略无关。'}
+              </span>
+              <Button size="sm" onClick={() => onExtensions(!extensions)}>
+                {extensions ? '隐藏扩展报告' : '显示'}
+              </Button>
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <Card className="p-4 lg:col-span-2">
               <BarChart
-                label="每日报告数量"
-                from={axis[0] ?? ''}
-                peak={'最高 ' + formatCount(peak) + ' 条/天'}
-                columns={axis.map((day) => {
-                  const n = perDay.get(day) ?? 0
+                label={'每' + unit + '报告数量'}
+                from={bucketLabel(axis[0] ?? '')}
+                peak={'最高 ' + formatCount(peak) + ' 条/' + unit}
+                columns={axis.map((key) => {
+                  const n = perBucket.get(key) ?? 0
                   return {
-                    tip: day + '：' + formatCount(n) + ' 条',
+                    tip: bucketLabel(key) + '：' + formatCount(n) + ' 条',
                     height: n ? Math.max(4, (n / peak) * 100) : 2,
                     color: n ? 'var(--red-9)' : undefined,
                   }
@@ -481,33 +702,81 @@ function ReportsSection({ query }: { query: Query<Reports> }) {
               <CardTitle className="mb-3">按类型</CardTitle>
               <BarList
                 color="bg-red-9"
-                rows={[...perType]
-                  .sort((a, b) => b[1] - a[1])
-                  .map(([type, count]) => ({ label: typeLabel(type), count }))}
+                rows={[...perType].sort((a, b) => b[1] - a[1]).map(([label, count]) => ({ label, count }))}
               />
             </Card>
           </div>
 
           {directives.length ? (
             <Card className="p-4">
-              <CardTitle className="mb-3">最常被违反的 CSP 指令（近 30 天）</CardTitle>
+              <CardTitle className="mb-3">最常被违反的 CSP 指令</CardTitle>
               <BarList color="bg-amber-9" rows={directives.map((d) => ({ label: d.directive, count: d.count }))} />
+            </Card>
+          ) : null}
+
+          {issues.length ? (
+            <Card className="overflow-hidden">
+              <div className="px-4 py-3">
+                <CardTitle>问题汇总</CardTitle>
+                <p className="mt-0.5 text-xs text-slate-10">
+                  同一条指令、同一个被拦截的资源、同一个来源文件的报告合并成一条，按次数排序。
+                </p>
+              </div>
+              <DataTable data={issues} columns={issueColumns} widths={issueWidths} className="min-w-[48rem]" />
             </Card>
           ) : null}
 
           <Card className="overflow-hidden">
             <CardTitle className="px-4 py-3">最近的报告</CardTitle>
-            <DataTable data={recent} columns={reportColumns} widths={reportWidths} className="min-w-[42rem]" />
+            {recent.length ? (
+              <DataTable
+                data={recent}
+                columns={reportColumns}
+                widths={reportWidths}
+                onRowClick={setOpen}
+                className="min-w-[48rem]"
+              />
+            ) : (
+              <p className="border-t border-slate-6 px-4 py-3 text-sm text-slate-10">没有报告。</p>
+            )}
           </Card>
         </div>
       )}
+      {open ? <ReportDetail row={open} onClose={() => setOpen(null)} /> : null}
     </Section>
+  )
+}
+
+function ReportDetail({ row, onClose }: { row: ReportRow; onClose: () => void }) {
+  const r = row.source
+  return (
+    <Detail
+      title={row.type}
+      onClose={onClose}
+      fields={[
+        ['时间', new Date(r.created_at).toLocaleString('zh-CN')],
+        ['处置', row.disposition],
+        ['指令', r.violated_directive || r.effective_directive],
+        ['被拦截的资源', r.blocked_uri],
+        ['说明', 'message' in r ? r.message : ''],
+        ['页面', r.document_uri || ('url' in r ? r.url : '')],
+        ['来源文件', r.source_file ? r.source_file + (r.line_number ? ':' + r.line_number : '') : ''],
+        [
+          '代码片段',
+          r.sample ? <code className="rounded bg-slate-3 px-1 py-0.5 font-mono text-xs">{r.sample}</code> : '',
+        ],
+        ['Referrer', r.referrer],
+        ['浏览器', r.browser],
+        ['User-Agent', r.user_agent],
+      ]}
+      blocks={[['原始报告', r.raw_json]]}
+    />
   )
 }
 
 function Time({ iso }: { iso: string }) {
   return (
-    <time dateTime={iso} title={new Date(iso).toISOString()} className="whitespace-nowrap text-slate-11">
+    <time dateTime={iso} title={new Date(iso).toLocaleString('zh-CN')} className="whitespace-nowrap text-slate-11">
       {formatTime(iso)}
     </time>
   )
@@ -565,11 +834,16 @@ function Setup({ info, openWhenEmpty }: { info: ProjectInfo; openWhenEmpty: bool
                 <Snippet
                   intro="浏览器报告：在网站的响应头里加上这些（按需保留）。"
                   code={`Reporting-Endpoints: default="${endpoint(info, 'reporting')}"
-Content-Security-Policy: ...; report-to default
+Content-Security-Policy: ...; script-src 'self' 'report-sample'; report-to default
 Cross-Origin-Opener-Policy: same-origin; report-to="default"
 Cross-Origin-Embedder-Policy: require-corp; report-to="default"
 Permissions-Policy: camera=(), geolocation=(); report-to="default"`}
                 />
+                <p className="text-slate-11">
+                  在 CSP 的 <Code>script-src</Code> / <Code>style-src</Code> 里加上 <Code>'report-sample'</Code>
+                  ，违规报告会带上出问题的代码开头 40 个字符，在报告详情里能看到。先用{' '}
+                  <Code>Content-Security-Policy-Report-Only</Code> 试运行的策略会标成“仅报告”。
+                </p>
                 <Snippet
                   intro="网络错误（NEL，仅 Chromium 系浏览器）：需要旧版的 Report-To 头。"
                   code={`Report-To: ${reportTo}\nNEL: {"report_to":"nel","max_age":604800,"failure_fraction":1}`}
@@ -596,6 +870,21 @@ Permissions-Policy: camera=(), geolocation=(); report-to="default"`}
                 </ul>
               </>
             )}
+
+            <div>
+              <p className="mb-2">NEL 策略里还可以加这些可选项：</p>
+              <ul className="list-disc space-y-1 pl-5 text-slate-11">
+                <li>
+                  <Code>"include_subdomains": true</Code>：同时覆盖子域名（Report-To 里也要加同名字段）。子域名只会上报
+                  DNS 阶段的失败。
+                </li>
+                <li>
+                  <Code>{'"response_headers": ["CF-Ray", "X-Request-Id"]'}</Code>、
+                  <Code>{'"request_headers": ["If-None-Match"]'}</Code>
+                  ：让浏览器把这些头的值写进报告，在报告详情里可以看到，用来和服务端日志对上号。
+                </li>
+              </ul>
+            </div>
 
             {info.token ? (
               <div className="border-t border-slate-6 pt-4">

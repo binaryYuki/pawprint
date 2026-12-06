@@ -64,7 +64,12 @@ func CountSince(ctx context.Context, d *gorm.DB, since time.Time, services []str
 		if i > 0 {
 			query += ","
 		}
-		query += fmt.Sprintf(" (SELECT COUNT(*) FROM %s WHERE %s) AS c%d", t.name, where, i)
+		tableWhere := where
+		if t.name == "report_to_entries" {
+			// Samples of healthy traffic are not reports of a problem.
+			tableWhere += " AND " + notNELSuccess
+		}
+		query += fmt.Sprintf(" (SELECT COUNT(*) FROM %s WHERE %s) AS c%d", t.name, tableWhere, i)
 		all = append(all, args...)
 	}
 

@@ -47,6 +47,7 @@ reportd is configured via environment variables (prefix `REPORTD_`) or command-l
 | `REPORTD_SESSION_SECRET` | `--session_secret` | No | Secret (32+ characters) that signs session cookies. When unset a random one is generated at startup, so every restart signs everyone out |
 | `REPORTD_NAME_URLS` | `--name_urls` | No | Also accept `/report/<project>`-style ingestion URLs (default: `true`). Set `false` once every site uses the `?s=<token>` URLs |
 | `REPORTD_MAX_STORAGE_GB` | `--max_storage_gb` | No | Storage cap in GB (default: `5`). `0` disables the cap |
+| `REPORTD_RETENTION_DAYS` | `--retention_days` | No | Days to keep ingested data (default: `90`); older rows are deleted hourly. `0` keeps data until the storage cap |
 | `REPORTD_PROJECT` | `--project` | No | GCP project ID. Setting it enables BigQuery forwarding |
 | `REPORTD_DATASET` | `--dataset` | With project | BigQuery dataset name |
 | `REPORTD_ANALYTICS_TABLE` | `--analytics_table` | With project | BigQuery table for Web Vitals |
@@ -292,9 +293,14 @@ Each also answers at `/analytics?s=<token>`, `/report?s=<token>` and `/reporting
 | `GET /assets/*` | The dashboard's compiled scripts and styles (public) |
 | `GET /api/overview` | JSON: projects with health, report counts since last sign-in |
 | `GET /api/projects/{service}` | JSON: one project's type, token and flush state |
-| `GET /api/vitals/{service}` | JSON: p75 summaries and daily time series |
-| `GET /api/reports/{service}` | JSON: report counts, recent reports, top violated directives |
-| `GET /api/network/{service}` | JSON: 30-day NEL success rate, failure breakdowns, recent failures |
+| `GET /api/vitals/{service}` | JSON: p75 and p99 per metric, and p75 per hour or day |
+| `GET /api/reports/{service}` | JSON: report counts per hour or day, issues (identical reports merged and counted), recent reports, top violated directives. `extensions=1` includes reports caused by browser extensions |
+| `GET /api/network/{service}` | JSON: NEL success rate per hour or day, latency percentiles, failure breakdowns, recent failures and 4xx responses |
+
+The three endpoints above take `range=24h`, `7d`, `30d` (default) or `90d`. The first two are cut into hours, the others into days; bucket keys are UTC.
+
+| Endpoint | Description |
+|----------|-------------|
 | `GET /analytics/{service}` | JSON: daily average Web Vitals |
 | `GET /reports/{service}` | JSON: daily report counts |
 | `GET /services` | JSON: list of all services |
@@ -314,9 +320,14 @@ Each also answers at `/analytics?s=<token>`, `/report?s=<token>` and `/reporting
 
 The index lists the projects, each with its rated Core Web Vitals (or, for API projects, its network success rate), and has the form for creating one. A website project's page shows:
 
-- **Web Vitals tiles** for LCP, INP, CLS, FCP and TTFB: the trailing 28-day average rated against Google's thresholds (good / needs improvement / poor), with a 90-day trend line
-- **Report volume**: the total and a per-day bar chart for the last 90 days, plus a breakdown by report type
-- **Most violated CSP directives** over the last 30 days
-- **Recent reports**: the latest 20 across all types, with what happened and where
-- **Network** success rate and failures, when the site sends NEL reports
+- **Web Vitals tiles** for LCP, INP, CLS, FCP and TTFB: the 75th percentile (the value Google's thresholds apply to) rated good / needs improvement / poor, the 99th percentile, the sample count and a trend line
+- **Report volume**: the total and a bar chart per hour or day, plus a breakdown by report type
+- **Most violated CSP directives**
+- **Issues**: reports of the same directive, blocked resource and source file merged into one line with a count and when it was last seen, marked as enforced or report-only
+- **Recent reports**: click one for everything it carried, including the CSP code sample, the browser and the raw JSON
+- **Extension noise filter**: reports caused by browser extensions are hidden and counted, with a switch to show them
+- **Network**, when the site sends NEL reports: success rate (5xx and network failures; 4xx responses are counted apart), latency p50/p95/p99, failures by type, phase, URL, status code, server IP, protocol, browser and referring page, and the recent failures with any request and response headers the NEL policy asked for. Requester IPs are masked on screen; clicking one copies the full address
+
+A range switch (24 hours, 7 days, 30 days, 90 days) applies to the whole page; the two short ranges are shown by the hour. Reports are filed under the time their event happened (arrival time less the report's `age`), not when the browser got around to sending them.
+
 - **Setup instructions** with the project's own token URLs filled in

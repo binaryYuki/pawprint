@@ -107,9 +107,11 @@ func assertQueryHelpers(ctx context.Context, t *testing.T, d *gorm.DB, service s
 	if len(health[service]) != 1 {
 		t.Fatalf("expected 1 health metric for service, got %d", len(health[service]))
 	}
-	if math.Abs(health[service][0].Average-2.5) > 1e-9 {
-		t.Fatalf("expected service average 2.5, got %v", health[service][0].Average)
+	// The 75th percentile of 1, 2, 3, 4 by nearest rank.
+	if health[service][0].P75 != 3 {
+		t.Fatalf("expected service p75 3, got %v", health[service][0].P75)
 	}
+	assertPanels(ctx, t, d, service)
 
 	summaries, err := GetWebVitalSummaries(ctx, d, service)
 	if err != nil {
