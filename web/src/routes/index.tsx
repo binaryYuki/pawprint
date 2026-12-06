@@ -1,16 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { ArrowRight } from 'lucide-react'
-import { Page, Section, Skeleton, UserMenu } from '@/components/layout'
+import { Page, Section, Skeleton } from '@/components/layout'
 import { SelfReport } from '@/components/self-report'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, Empty, Stat } from '@/components/ui/card'
+import { Card, Empty } from '@/components/ui/card'
 import { Input, Select } from '@/components/ui/field'
 import { Tooltip } from '@/components/ui/tooltip'
 import { overviewQuery, type Overview } from '@/lib/api'
-import { formatCount, formatPercent, formatVital, isMetric, rateSuccess, rateVital, VITALS } from '@/lib/format'
+import { formatCount, formatPercent, formatVital, rateSuccess, rateVital, VITALS } from '@/lib/format'
 
 const route = getRouteApi('/')
 
@@ -25,11 +25,11 @@ export function IndexPage() {
   const { data, isPending, isError } = useQuery(overviewQuery)
 
   return (
-    <Page>
+    <Page user={data?.user}>
       <SelfReport url={data?.self_report_url} />
-      <header className="mb-10 flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold tracking-tight">ReportD</h1>
-        <UserMenu user={data?.user} />
+      <header className="mb-8">
+        <h1 className="text-2xl font-semibold tracking-tight">项目总览</h1>
+        <p className="mt-1 text-sm text-slate-11">各个网站和 API 的真实用户性能、浏览器报告与网络状况。</p>
       </header>
 
       <main className="space-y-10">
@@ -58,7 +58,7 @@ export function IndexPage() {
 function Counts({ data }: { data: Overview }) {
   const { vitals, reports } = data.counts
   const tiles = [
-    { label: '总数', dot: 'bg-blue-9', value: vitals + reports },
+    { label: '总数', dot: 'bg-blue-9', value: vitals + reports, hint: '全部上报' },
     { label: '性能指标', dot: 'bg-green-9', value: vitals, hint: 'Web Vitals' },
     { label: '浏览器报告', dot: 'bg-red-9', value: reports, hint: 'CSP 违规、崩溃、网络错误等' },
   ]
@@ -67,22 +67,20 @@ function Counts({ data }: { data: Overview }) {
       title={data.since ? '自上次登录以来' : '全部数据'}
       note={data.since ? '上次登录：' + new Date(data.since).toLocaleString('zh-CN') : undefined}
     >
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {tiles.map((t) => (
-          <Stat
-            key={t.label}
-            hint={t.hint}
-            label={
-              <span className="flex items-center gap-2">
+      <Card>
+        <dl className="grid grid-cols-1 divide-y divide-slate-6 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+          {tiles.map((t) => (
+            <div key={t.label} className="p-5">
+              <dt className="flex items-center gap-2 text-sm text-slate-11">
                 <span aria-hidden="true" className={'size-2 rounded-full ' + t.dot} />
                 {t.label}
-              </span>
-            }
-          >
-            {formatCount(t.value)}
-          </Stat>
-        ))}
-      </dl>
+              </dt>
+              <dd className="mt-2 text-3xl font-semibold tracking-tight">{formatCount(t.value)}</dd>
+              <dd className="mt-1 text-xs text-slate-10">{t.hint}</dd>
+            </div>
+          ))}
+        </dl>
+      </Card>
     </Section>
   )
 }
@@ -97,20 +95,20 @@ function Projects({ data }: { data: Overview }) {
               <Link
                 to="/view/$service"
                 params={{ service: p.name }}
-                className="group block rounded-xl border border-slate-6 bg-slate-2 p-4 transition-colors hover:border-slate-8 hover:bg-slate-3"
+                className="group flex h-full flex-col rounded-xl border border-slate-6 bg-surface p-5 shadow-xs transition hover:border-slate-8 hover:shadow-md"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium">{p.name}</span>
-                  <span className="flex shrink-0 items-center gap-2">
-                    {p.kind === 'api' ? <Badge tone="violet">API</Badge> : null}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="size-4 text-slate-9 transition group-hover:translate-x-0.5 group-hover:text-slate-12"
-                    />
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate font-medium">{p.name}</span>
+                    <Badge tone={p.kind === 'api' ? 'violet' : 'neutral'}>{p.kind === 'api' ? 'API' : '网站'}</Badge>
                   </span>
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-slate-9 transition group-hover:translate-x-0.5 group-hover:text-slate-12"
+                  />
                 </div>
-                <div className="mt-3 flex min-h-6 flex-wrap gap-1.5">
-                  <HealthChips project={p} />
+                <div className="mt-5">
+                  <Health project={p} />
                 </div>
               </Link>
             </li>
@@ -127,31 +125,57 @@ function Projects({ data }: { data: Overview }) {
 
 /** A project's state at a glance: the three Core Web Vitals for a website,
  *  the request success rate for an API. */
-function HealthChips({ project }: { project: Overview['projects'][number] }) {
+function Health({ project }: { project: Overview['projects'][number] }) {
   if (project.kind === 'api') {
     const net = project.network
-    if (!net || net.requests <= 0) return <span className="text-xs text-slate-10">暂无网络数据</span>
+    if (!net || net.requests <= 0) return <p className="text-sm text-slate-10">暂无网络数据</p>
     const rate = net.ok / net.requests
+    const rating = rateSuccess(rate)
     return (
-      <Tooltip content="近 30 天估算请求成功率（按采样率加权）">
-        <Badge tone={rateSuccess(rate).tone}>成功率 {formatPercent(rate)}</Badge>
-      </Tooltip>
+      <div>
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-xs text-slate-11">近 30 天成功率</span>
+          <span className="text-lg font-semibold tracking-tight" style={{ color: rating.ink }}>
+            {formatPercent(rate)}
+          </span>
+        </div>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-4">
+          <div className="h-full rounded-full" style={{ width: rate * 100 + '%', background: rating.color }} />
+        </div>
+      </div>
     )
   }
 
-  const core = project.health.filter((h) => ['LCP', 'INP', 'CLS'].includes(h.metric))
-  if (!core.length) return <span className="text-xs text-slate-10">暂无性能数据</span>
-  return core.map((h) => {
-    if (!isMetric(h.metric)) return null
-    const rating = rateVital(h.metric, h.average)
-    return (
-      <Tooltip key={h.metric} content={VITALS[h.metric].label + '，近 28 天平均：' + rating.text}>
-        <Badge tone={rating.tone}>
-          {h.metric} {formatVital(h.metric, h.average)}
-        </Badge>
-      </Tooltip>
-    )
-  })
+  const byMetric = new Map(project.health.map((h) => [h.metric, h.average]))
+  if (!(['LCP', 'INP', 'CLS'] as const).some((m) => byMetric.has(m))) {
+    return <p className="text-sm text-slate-10">暂无性能数据</p>
+  }
+  return (
+    <dl className="grid grid-cols-3 gap-3">
+      {(['LCP', 'INP', 'CLS'] as const).map((metric) => {
+        const value = byMetric.get(metric)
+        const rating = value === undefined ? null : rateVital(metric, value)
+        return (
+          <Tooltip
+            key={metric}
+            content={VITALS[metric].label + (rating ? '，近 28 天平均：' + rating.text : '：暂无数据')}
+          >
+            <div>
+              <dt className="flex items-center gap-1.5 text-xs text-slate-11">
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full"
+                  style={{ background: rating ? rating.color : 'var(--mark-none)' }}
+                />
+                {metric}
+              </dt>
+              <dd className="mt-1 text-sm font-semibold">{value === undefined ? '—' : formatVital(metric, value)}</dd>
+            </div>
+          </Tooltip>
+        )
+      })}
+    </dl>
+  )
 }
 
 /** Posts to the server, which answers with a redirect to the new project. */

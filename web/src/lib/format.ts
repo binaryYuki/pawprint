@@ -19,12 +19,14 @@ export interface Rating {
   tone: Tone
   /** A CSS colour for chart marks. */
   color: string
+  /** A CSS colour for text, readable on any surface. */
+  ink: string
 }
 
 export const RATINGS = {
-  good: { text: '良好', tone: 'green', color: 'var(--green-9)' },
-  okay: { text: '待改进', tone: 'amber', color: 'var(--amber-9)' },
-  poor: { text: '较差', tone: 'red', color: 'var(--red-9)' },
+  good: { text: '良好', tone: 'green', color: 'var(--mark-good)', ink: 'var(--green-11)' },
+  okay: { text: '待改进', tone: 'amber', color: 'var(--mark-okay)', ink: 'var(--amber-11)' },
+  poor: { text: '较差', tone: 'red', color: 'var(--mark-poor)', ink: 'var(--red-11)' },
 } as const satisfies Record<string, Rating>
 
 export function rateVital(metric: Metric, value: number): Rating {

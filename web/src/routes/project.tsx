@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi, Link } from '@tanstack/react-router'
+import { getRouteApi } from '@tanstack/react-router'
 import { createColumnHelper } from '@tanstack/react-table'
-import { ArrowLeft, ChevronDown } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BarChart, BarList, Sparkline } from '@/components/charts'
+import { BarChart, BarList, Sparkline, StatusStrip } from '@/components/charts'
 import { CopyButton, CopyText } from '@/components/copy'
 import { DataTable, type Features } from '@/components/data-table'
-import { Page, Section, Skeleton, UserMenu } from '@/components/layout'
+import { Page, Section, Skeleton } from '@/components/layout'
 import { SelfReport } from '@/components/self-report'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -39,6 +39,7 @@ import {
   phaseLabel,
   rateSuccess,
   rateVital,
+  RATINGS,
   typeLabel,
   VITALS,
 } from '@/lib/format'
@@ -61,28 +62,62 @@ export function ProjectPage() {
   const hasData =
     hasNetwork(network.data) || !!vitals.data?.averages?.length || hasReports(reports.data)
 
+  const showNetwork = !isSite || network.isError || hasNetwork(network.data)
+
   return (
-    <Page>
+    <Page
+      user={info?.user}
+      crumb={
+        <>
+          <span className="truncate font-medium">{service}</span>
+        </>
+      }
+    >
       <SelfReport url={info?.self_report_url} />
-      <header className="mb-10 flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <Link to="/" className="inline-flex items-center gap-1 text-sm text-slate-11 hover:text-slate-12">
-            <ArrowLeft aria-hidden="true" className="size-3.5" />
-            全部项目
-          </Link>
-          <div className="mt-1 flex items-center gap-3">
-            <h1 className="truncate text-2xl font-semibold tracking-tight">{service}</h1>
-            {!info ? null : info.kind === 'api' ? (
-              <Tooltip content="只接收网络错误（NEL）报告">
-                <Badge tone="violet">纯 API</Badge>
-              </Tooltip>
-            ) : (
-              <Badge>网站</Badge>
-            )}
-          </div>
+      <header className="mb-6">
+        <div className="flex items-center gap-3">
+          <h1 className="truncate text-2xl font-semibold tracking-tight">{service}</h1>
+          {!info ? null : info.kind === 'api' ? (
+            <Tooltip content="只接收网络错误（NEL）报告">
+              <Badge tone="violet">纯 API</Badge>
+            </Tooltip>
+          ) : (
+            <Badge>网站</Badge>
+          )}
         </div>
-        <UserMenu user={info?.user} />
+        <p className="mt-1 text-sm text-slate-11">
+          {!info
+            ? '\u00a0'
+            : info.kind === 'api'
+              ? '浏览器对这个 API 的请求成功率，来自网络错误日志（NEL）。'
+              : '真实用户的性能指标、浏览器报告和网络状况。'}
+        </p>
       </header>
+
+      {info ? (
+        <nav
+          aria-label="本页内容"
+          className="sticky top-14 z-20 -mx-5 mb-8 flex gap-1 overflow-x-auto border-b border-slate-6 bg-canvas/80 px-5 backdrop-blur-md"
+        >
+          {[
+            showNetwork && { id: 'network', label: '网络' },
+            isSite && { id: 'vitals', label: '性能指标' },
+            isSite && { id: 'reports', label: '浏览器报告' },
+            { id: 'setup', label: '接入方法' },
+            info.can_manage && { id: 'danger', label: '危险操作' },
+          ]
+            .filter((x) => !!x)
+            .map((x) => (
+              <a
+                key={x.id}
+                href={'#' + x.id}
+                className="-mb-px border-b-2 border-transparent px-2.5 py-2.5 text-sm whitespace-nowrap text-slate-11 transition-colors hover:border-slate-8 hover:text-slate-12"
+              >
+                {x.label}
+              </a>
+            ))}
+        </nav>
+      ) : null}
 
       <main className="space-y-12">
         {error ? <Alert tone="error">操作没有成功，请稍后再试。</Alert> : null}
@@ -179,7 +214,7 @@ function Network({ kind, query }: { kind: ProjectInfo['kind']; query: Query<Netw
   if (kind !== 'api' && !query.isError && !hasNetwork(data)) return null
 
   return (
-    <Section title="网络" note="近 30 天，按浏览器采样率估算">
+    <Section id="network" title="网络" note="近 30 天，按浏览器采样率估算">
       {query.isError ? (
         <Alert tone="error">网络数据加载失败，请刷新重试。</Alert>
       ) : query.isPending ? (
@@ -192,7 +227,7 @@ function Network({ kind, query }: { kind: ProjectInfo['kind']; query: Query<Netw
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Stat label="成功率">
-              <span style={{ color: rateSuccess(data.ok / data.requests).color }}>
+              <span style={{ color: rateSuccess(data.ok / data.requests).ink }}>
                 {formatPercent(data.ok / data.requests)}
               </span>
             </Stat>
@@ -255,22 +290,28 @@ function Network({ kind, query }: { kind: ProjectInfo['kind']; query: Query<Netw
   )
 }
 
-/** Daily success rate; bar height is the rate, empty days stay flat. */
+const SUCCESS_LEGEND = [
+  { label: '≥ 99%', color: RATINGS.good.color },
+  { label: '≥ 95%', color: RATINGS.okay.color },
+  { label: '< 95%', color: RATINGS.poor.color },
+  { label: '无数据', color: 'var(--mark-none)' },
+]
+
+/** One pill per day, coloured by that day's success rate. */
 function SuccessChart({ days }: { days: NetworkSummary['days'] & object }) {
   const axis = lastDays(30)
   const byDay = new Map(days.map((d) => [d.day, d]))
-  const columns = axis.map((day) => {
+  const pills = axis.map((day) => {
     const d = byDay.get(day)
-    if (!d || !d.requests) return { tip: day + '：无数据', height: 2 }
+    if (!d || !d.requests) return { tip: day + '：无数据' }
     const rate = d.ok / d.requests
     return {
       tip: day + '：成功率 ' + formatPercent(rate) + '，估算 ' + formatCount(d.requests) + ' 次请求',
-      height: Math.max(4, rate * 100),
       color: rateSuccess(rate).color,
     }
   })
   return (
-    <BarChart columns={columns} label="每日成功率" from={axis[0] ?? ''}>
+    <StatusStrip days={pills} label="每日成功率" from={axis[0] ?? ''} legend={SUCCESS_LEGEND}>
       {(readout) => (
         <div className="flex items-baseline justify-between gap-3">
           <CardTitle>每日成功率</CardTitle>
@@ -279,7 +320,7 @@ function SuccessChart({ days }: { days: NetworkSummary['days'] & object }) {
           </span>
         </div>
       )}
-    </BarChart>
+    </StatusStrip>
   )
 }
 
@@ -289,7 +330,7 @@ function VitalsSection({ query }: { query: Query<Vitals> }) {
   const data = query.data
   const averages = new Map((data?.averages ?? []).map((a) => [a.name, a.value]))
   return (
-    <Section title="性能指标" note="数值为近 28 天平均，曲线为近 90 天每日走势">
+    <Section id="vitals" title="性能指标" note="数值为近 28 天平均，曲线为近 90 天每日走势">
       {query.isError ? (
         <Alert tone="error">性能指标加载失败，请刷新重试。</Alert>
       ) : query.isPending ? (
@@ -319,6 +360,7 @@ function VitalsSection({ query }: { query: Query<Vitals> }) {
                 ) : (
                   <span className="mt-1 inline-block text-xs text-slate-10">暂无数据</span>
                 )}
+                <p className="mt-2 text-xs text-slate-10">良好 ≤ {formatVital(metric, VITALS[metric].good)}</p>
                 <Sparkline values={series} color={rating ? rating.color : 'var(--slate-8)'} />
               </Card>
             )
@@ -400,7 +442,7 @@ function ReportsSection({ query }: { query: Query<Reports> }) {
   const directives = data?.top_directives ?? []
 
   return (
-    <Section title="浏览器报告" note="近 90 天">
+    <Section id="reports" title="浏览器报告" note="近 90 天">
       {query.isError ? (
         <Alert tone="error">浏览器报告加载失败，请刷新重试。</Alert>
       ) : query.isPending ? (
@@ -414,6 +456,7 @@ function ReportsSection({ query }: { query: Query<Reports> }) {
               <BarChart
                 label="每日报告数量"
                 from={axis[0] ?? ''}
+                peak={'最高 ' + formatCount(peak) + ' 条/天'}
                 columns={axis.map((day) => {
                   const n = perDay.get(day) ?? 0
                   return {
@@ -491,7 +534,7 @@ function Setup({ info, openWhenEmpty }: { info: ProjectInfo; openWhenEmpty: bool
   const rotate = useRef<HTMLFormElement>(null)
 
   return (
-    <section aria-label="接入方法" id="setup">
+    <section aria-label="接入方法" id="setup" className="scroll-mt-32">
       <Collapsible.Root open={open} onOpenChange={setOpen} asChild>
         <Card>
           <Collapsible.Trigger className="group flex w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left font-semibold hover:bg-slate-3">
@@ -594,7 +637,7 @@ function Snippet({ intro, code }: { intro: React.ReactNode; code: string }) {
     <div>
       <p className="mb-2">{intro}</p>
       <div className="relative">
-        <pre className="overflow-x-auto rounded-md border border-slate-6 bg-slate-1 p-3 pr-20 font-mono text-xs leading-relaxed">
+        <pre className="overflow-x-auto rounded-md border border-slate-6 bg-canvas p-3 pr-20 font-mono text-xs leading-relaxed">
           {code}
         </pre>
         <CopyButton text={code} className="absolute top-2 right-2" />
@@ -610,7 +653,7 @@ function DangerZone({ info }: { info: ProjectInfo }) {
   const flush = useRef<HTMLFormElement>(null)
   const remove = useRef<HTMLFormElement>(null)
   return (
-    <Section title="危险操作">
+    <Section id="danger" title="危险操作">
       <Card className="divide-y divide-slate-6">
         <form
           ref={flush}

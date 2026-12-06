@@ -7,6 +7,7 @@ import { Empty } from './components/ui/card'
 import { TooltipProvider } from './components/ui/tooltip'
 import { IndexPage } from './routes/index'
 import { ProjectPage } from './routes/project'
+import './lib/theme'
 import './styles.css'
 
 const queryClient = new QueryClient({

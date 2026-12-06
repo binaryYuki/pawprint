@@ -21,7 +21,7 @@ export function Tooltip({
           side={side}
           sideOffset={6}
           collisionPadding={8}
-          className="z-50 max-w-sm animate-fade rounded-md border border-slate-7 bg-slate-3 px-2 py-1 text-xs break-all text-slate-12 shadow-lg"
+          className="z-50 max-w-sm animate-fade rounded-md bg-slate-12 px-2 py-1 text-xs break-all text-slate-1 shadow-lg"
         >
           {content}
         </Primitive.Content>

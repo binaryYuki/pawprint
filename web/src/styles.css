@@ -1,19 +1,49 @@
 @import "tailwindcss";
 
-/* Radix Colors, dark scales. Each has 12 steps with a fixed job: 1-2
-   backgrounds, 3-5 component backgrounds (rest, hover, active), 6-8 borders
-   (subtle, default, hover/focus), 9-10 solid fills, 11 quiet text, 12 text. */
+/* Radix Colors, light and dark. The light scales apply by default and the
+   dark ones under `.dark` on <html>, which the boot script in index.html sets
+   from the saved choice or the system setting. Each scale has 12 steps with a
+   fixed job: 1-2 backgrounds, 3-5 component backgrounds (rest, hover,
+   active), 6-8 borders (subtle, default, hover/focus), 9-10 solid fills,
+   11 quiet text, 12 text. */
+@import "@radix-ui/colors/slate.css";
 @import "@radix-ui/colors/slate-dark.css";
+@import "@radix-ui/colors/blue.css";
 @import "@radix-ui/colors/blue-dark.css";
+@import "@radix-ui/colors/green.css";
 @import "@radix-ui/colors/green-dark.css";
+@import "@radix-ui/colors/amber.css";
 @import "@radix-ui/colors/amber-dark.css";
+@import "@radix-ui/colors/red.css";
 @import "@radix-ui/colors/red-dark.css";
+@import "@radix-ui/colors/violet.css";
 @import "@radix-ui/colors/violet-dark.css";
 
 /* The server-rendered sign-in page uses this stylesheet too. */
 @source "../../templates/login.tmpl";
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* What the scales cannot say by step alone, because light and dark stack
+   their surfaces the other way round: light puts white cards on a grey page,
+   dark puts lighter cards on a near-black page. */
+:root {
+  --canvas: var(--slate-2);
+  --surface: #fff;
+  /* Chart marks for the three ratings. Amber 9 is too pale for a thin line
+     on white, so light mode deepens it. */
+  --mark-good: var(--green-9);
+  --mark-okay: color-mix(in oklab, var(--amber-9), var(--amber-11) 40%);
+  --mark-poor: var(--red-9);
+  --mark-none: var(--slate-5);
+  color-scheme: light;
+}
+.dark {
+  --canvas: var(--slate-1);
+  --surface: var(--slate-2);
+  --mark-okay: var(--amber-9);
+  color-scheme: dark;
+}
 
 /* Those scales are the whole palette: slate is neutral, blue the accent,
    green/amber/red the ratings, violet marks API projects. */
@@ -40,6 +70,8 @@
 }
 
 @theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
   --color-slate-1: var(--slate-1);
   --color-slate-2: var(--slate-2);
   --color-slate-3: var(--slate-3);
@@ -52,40 +84,77 @@
   --color-slate-10: var(--slate-10);
   --color-slate-11: var(--slate-11);
   --color-slate-12: var(--slate-12);
+  --color-blue-1: var(--blue-1);
+  --color-blue-2: var(--blue-2);
   --color-blue-3: var(--blue-3);
+  --color-blue-4: var(--blue-4);
+  --color-blue-5: var(--blue-5);
   --color-blue-6: var(--blue-6);
+  --color-blue-7: var(--blue-7);
   --color-blue-8: var(--blue-8);
   --color-blue-9: var(--blue-9);
   --color-blue-10: var(--blue-10);
   --color-blue-11: var(--blue-11);
+  --color-blue-12: var(--blue-12);
+  --color-green-1: var(--green-1);
+  --color-green-2: var(--green-2);
   --color-green-3: var(--green-3);
+  --color-green-4: var(--green-4);
+  --color-green-5: var(--green-5);
   --color-green-6: var(--green-6);
+  --color-green-7: var(--green-7);
+  --color-green-8: var(--green-8);
   --color-green-9: var(--green-9);
+  --color-green-10: var(--green-10);
   --color-green-11: var(--green-11);
+  --color-green-12: var(--green-12);
+  --color-amber-1: var(--amber-1);
+  --color-amber-2: var(--amber-2);
   --color-amber-3: var(--amber-3);
   --color-amber-4: var(--amber-4);
+  --color-amber-5: var(--amber-5);
   --color-amber-6: var(--amber-6);
   --color-amber-7: var(--amber-7);
+  --color-amber-8: var(--amber-8);
   --color-amber-9: var(--amber-9);
+  --color-amber-10: var(--amber-10);
   --color-amber-11: var(--amber-11);
+  --color-amber-12: var(--amber-12);
+  --color-red-1: var(--red-1);
+  --color-red-2: var(--red-2);
   --color-red-3: var(--red-3);
   --color-red-4: var(--red-4);
+  --color-red-5: var(--red-5);
   --color-red-6: var(--red-6);
   --color-red-7: var(--red-7);
+  --color-red-8: var(--red-8);
   --color-red-9: var(--red-9);
   --color-red-10: var(--red-10);
   --color-red-11: var(--red-11);
+  --color-red-12: var(--red-12);
+  --color-violet-1: var(--violet-1);
+  --color-violet-2: var(--violet-2);
   --color-violet-3: var(--violet-3);
+  --color-violet-4: var(--violet-4);
+  --color-violet-5: var(--violet-5);
   --color-violet-6: var(--violet-6);
+  --color-violet-7: var(--violet-7);
+  --color-violet-8: var(--violet-8);
+  --color-violet-9: var(--violet-9);
+  --color-violet-10: var(--violet-10);
   --color-violet-11: var(--violet-11);
+  --color-violet-12: var(--violet-12);
 }
 
 @layer base {
   * {
     border-color: var(--slate-6);
   }
+  html {
+    scroll-behavior: smooth;
+  }
   body {
-    background: var(--slate-1);
+    background: var(--canvas);
     color: var(--slate-12);
     font-feature-settings: "tnum";
     -webkit-font-smoothing: antialiased;
@@ -101,6 +170,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   * {
     animation: none !important;
     transition: none !important;

@@ -21,6 +21,7 @@ export function BarChart({
   columns,
   label,
   from,
+  peak,
   children,
 }: {
   columns: Column[]
@@ -28,6 +29,8 @@ export function BarChart({
   label: string
   /** Caption under the first column. */
   from: string
+  /** What a full-height bar stands for, shown under the chart. */
+  peak?: string
   /** Renders the chart's heading row around the live readout. */
   children: (readout: string) => React.ReactNode
 }) {
@@ -39,24 +42,76 @@ export function BarChart({
       <div
         role="img"
         aria-label={label}
-        className="mt-4 flex h-24 gap-px"
+        className="mt-4 flex h-28 gap-px border-b border-slate-6"
         onPointerLeave={() => setHovered(null)}
       >
         {columns.map((c, i) => (
           <div
             key={i}
             onPointerEnter={() => setHovered(i)}
-            className="flex h-full flex-1 items-end rounded-sm hover:bg-slate-4"
+            className="flex h-full flex-1 items-end rounded-t-sm hover:bg-slate-4"
           >
             <div
-              className={cn('w-full rounded-sm', !c.color && 'bg-slate-5')}
+              className={cn('w-full rounded-t-sm', !c.color && 'bg-slate-5')}
               style={{ height: c.height + '%', background: c.color }}
             />
           </div>
         ))}
       </div>
-      <div className="mt-1 flex justify-between text-xs text-slate-10">
+      <div className="mt-1.5 flex justify-between text-xs text-slate-10">
         <span>{from}</span>
+        {peak ? <span>{peak}</span> : null}
+        <span>今天</span>
+      </div>
+    </>
+  )
+}
+
+/**
+ * One equal pill per day, coloured by how the day went: the status-page way
+ * of showing a rate that stays near 100%, where bar heights would all look
+ * alike. Hovering a pill puts its tip in the readout.
+ */
+export function StatusStrip({
+  days,
+  label,
+  from,
+  legend,
+  children,
+}: {
+  days: { tip: string; color?: string }[]
+  label: string
+  from: string
+  legend: { label: string; color: string }[]
+  children: (readout: string) => React.ReactNode
+}) {
+  const [hovered, setHovered] = useState<number | null>(null)
+  return (
+    <>
+      {children(hovered === null ? '' : (days[hovered]?.tip ?? ''))}
+      <div role="img" aria-label={label} className="mt-4 flex h-10 gap-0.5" onPointerLeave={() => setHovered(null)}>
+        {days.map((d, i) => (
+          <div
+            key={i}
+            onPointerEnter={() => setHovered(i)}
+            className={cn(
+              'h-full flex-1 rounded-sm transition-opacity',
+              hovered !== null && hovered !== i && 'opacity-50',
+            )}
+            style={{ background: d.color ?? 'var(--mark-none)' }}
+          />
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-10">
+        <span>{from}</span>
+        <ul className="flex flex-wrap items-center gap-x-3">
+          {legend.map((l) => (
+            <li key={l.label} className="flex items-center gap-1.5">
+              <span aria-hidden="true" className="size-2 rounded-sm" style={{ background: l.color }} />
+              {l.label}
+            </li>
+          ))}
+        </ul>
         <span>今天</span>
       </div>
     </>
@@ -86,7 +141,7 @@ export function BarList({
             </Tooltip>
             <span className="shrink-0 text-slate-11">{formatCount(r.count)}</span>
           </div>
-          <div className="mt-1.5 h-1 rounded-full bg-slate-4">
+          <div className="mt-1.5 h-1 rounded-full bg-slate-3 dark:bg-slate-4">
             <div
               className={cn('h-1 rounded-full', color)}
               style={{ width: Math.max(2, (r.count / max) * 100).toFixed(1) + '%' }}
@@ -110,14 +165,20 @@ export function Sparkline({ values, color }: { values: number[]; color: string }
       {values.length === 1 ? (
         <circle cx="50" cy="15" r="2" style={{ fill: color }} />
       ) : values.length > 1 ? (
-        <polyline
+        <>
+          <polygon
+            points={'0,30 ' + values.map((v, i) => x(i).toFixed(2) + ',' + y(v).toFixed(2)).join(' ') + ' 100,30'}
+            style={{ fill: color, fillOpacity: 0.1 }}
+          />
+          <polyline
           points={values.map((v, i) => x(i).toFixed(2) + ',' + y(v).toFixed(2)).join(' ')}
           fill="none"
           strokeWidth="1.5"
           strokeLinejoin="round"
           vectorEffect="non-scaling-stroke"
-          style={{ stroke: color }}
-        />
+            style={{ stroke: color }}
+          />
+        </>
       ) : null}
     </svg>
   )
