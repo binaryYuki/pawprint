@@ -251,10 +251,10 @@ func TestProjectAllowlist(t *testing.T) {
 	}
 	// 1 vital (blog) + 1 report (shop); the legacy row belongs to no project.
 	for _, want := range []string{
-		`<span class="text-blue-500" title="总数">2</span>`,
-		`<span class="text-green-500" title="性能指标（Web Vitals）">1</span>`,
-		`<span class="text-red-500" title="浏览器报告（CSP 违规、崩溃等）">1</span>`,
-		"全部数据：",
+		`<dd class="stat" data-stat="total">2</dd>`,
+		`<dd class="stat" data-stat="vitals">1</dd>`,
+		`<dd class="stat" data-stat="reports">1</dd>`,
+		">全部数据</h2>",
 		`href="/view/blog"`,
 		`href="/view/shop"`,
 		`action="/projects"`,
@@ -279,7 +279,7 @@ func TestNoProjects(t *testing.T) {
 	if !strings.Contains(page, "还没有项目") {
 		t.Error("index should explain that there are no projects yet")
 	}
-	if !strings.Contains(page, `<span class="text-blue-500" title="总数">0</span>`) {
+	if !strings.Contains(page, `<dd class="stat" data-stat="total">0</dd>`) {
 		t.Error("index should count nothing when there are no projects")
 	}
 }

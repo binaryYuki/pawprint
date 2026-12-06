@@ -1,11 +1,4 @@
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="color-scheme" content="dark">
-    <script src="https://cdn.tailwindcss.com"></script>
-    <style>
-      body { font-feature-settings: "tnum"; }
-      :focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
-    </style>
+{{ template "theme" . }}
 
     {{ with selfReportURL }}
     <script type="module">
@@ -37,9 +30,9 @@
       };
 
       const RATINGS = {
-        good: { text: '良好',   color: '#4ade80', chip: 'bg-green-950 text-green-400 ring-green-900' },
-        okay: { text: '待改进', color: '#fbbf24', chip: 'bg-amber-950 text-amber-400 ring-amber-900' },
-        poor: { text: '较差',   color: '#f87171', chip: 'bg-red-950 text-red-400 ring-red-900' },
+        good: { text: '良好',   color: 'var(--green-9)', chip: 'chip-green' },
+        okay: { text: '待改进', color: 'var(--amber-9)', chip: 'chip-amber' },
+        poor: { text: '较差',   color: 'var(--red-9)',   chip: 'chip-red' },
       };
 
       function rate(metric, value) {
@@ -75,5 +68,90 @@
           if (child !== null && child !== undefined) node.append(child);
         }
         return node;
+      }
+
+      // Writes text to the clipboard; false when the browser refuses.
+      async function copyText(text) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (e) {
+          // Clipboard API needs a secure context; fall back for plain HTTP.
+          const area = el('textarea', { class: 'fixed opacity-0', readonly: '' }, text);
+          document.body.append(area);
+          area.select();
+          let ok = false;
+          try { ok = document.execCommand('copy'); } catch (e2) { /* stays false */ }
+          area.remove();
+          return ok;
+        }
+      }
+
+      // Tells screen readers about a copy without moving focus.
+      function announce(message) {
+        let live = document.getElementById('live-status');
+        if (!live) {
+          live = el('div', { id: 'live-status', role: 'status', class: 'sr-only' });
+          document.body.append(live);
+        }
+        live.textContent = message;
+      }
+
+      // copyable('203.0.113.7', {class: '...'}) is a button showing text that
+      // copies it when clicked and confirms in place for a moment.
+      function copyable(text, attrs) {
+        const btn = el('button', {
+          type: 'button',
+          title: '点击复制 ' + text,
+          ...attrs,
+          class: 'cursor-copy rounded text-left transition-colors hover:text-slate-12 ' + ((attrs && attrs.class) || ''),
+        }, text);
+        let timer;
+        btn.addEventListener('click', async () => {
+          const ok = await copyText(text);
+          btn.textContent = ok ? '已复制' : '复制失败';
+          // The hover colour would hide the confirmation under the pointer.
+          btn.classList.remove('hover:text-slate-12');
+          btn.classList.add(ok ? 'text-green-11' : 'text-red-11');
+          announce(ok ? '已复制 ' + text : '复制失败');
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            btn.textContent = text;
+            btn.classList.remove('text-green-11', 'text-red-11');
+            btn.classList.add('hover:text-slate-12');
+          }, 1200);
+        });
+        return btn;
+      }
+
+      // confirmDialog({title, body, action, tone}) asks before something
+      // that cannot be undone and resolves to whether the user agreed. It
+      // is a modal alert dialog: focus starts on the way out, Escape and
+      // "取消" decline, and a click outside does nothing.
+      function confirmDialog({ title, body, action, tone }) {
+        return new Promise((resolve) => {
+          const cancel = el('button', { type: 'button', class: 'btn btn-neutral' }, '取消');
+          const confirm = el('button', { type: 'button', class: 'btn ' + (tone === 'danger' ? 'btn-danger-solid' : 'btn-primary') }, action);
+          const dialog = el('dialog', { class: 'modal', role: 'alertdialog', 'aria-labelledby': 'confirm-title', 'aria-describedby': 'confirm-body' },
+            el('h2', { id: 'confirm-title', class: 'text-base font-semibold' }, title),
+            el('p', { id: 'confirm-body', class: 'mt-2 text-sm leading-relaxed text-slate-11' }, body),
+            el('div', { class: 'mt-5 flex justify-end gap-2' }, cancel, confirm));
+          let agreed = false;
+          cancel.addEventListener('click', () => dialog.close());
+          confirm.addEventListener('click', () => { agreed = true; dialog.close(); });
+          dialog.addEventListener('close', () => { dialog.remove(); resolve(agreed); });
+          document.body.append(dialog);
+          dialog.showModal();
+          cancel.focus();
+        });
+      }
+
+      // Routes a form's submit through confirmDialog.
+      function confirmSubmit(form, options) {
+        if (!form) return;
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (await confirmDialog(options)) form.submit();
+        });
       }
     </script>

@@ -1,0 +1,141 @@
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <!-- Radix Colors, dark scales. Each scale has 12 steps with a fixed job:
+         1-2 backgrounds, 3-5 component backgrounds (rest, hover, active),
+         6-8 borders (subtle, default, hover/focus), 9-10 solid fills (rest,
+         hover), 11 quiet text, 12 text. -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/combine/npm/@radix-ui/colors@3.0.0/slate-dark.css,npm/@radix-ui/colors@3.0.0/blue-dark.css,npm/@radix-ui/colors@3.0.0/green-dark.css,npm/@radix-ui/colors@3.0.0/amber-dark.css,npm/@radix-ui/colors@3.0.0/red-dark.css,npm/@radix-ui/colors@3.0.0/violet-dark.css">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      {
+        // The Radix scales are the whole palette: slate is neutral, blue the
+        // accent, green/amber/red the ratings, violet marks API projects.
+        const scale = (name) => Object.fromEntries(
+          Array.from({ length: 12 }, (_, i) => [i + 1, 'var(--' + name + '-' + (i + 1) + ')']));
+        tailwind.config = {
+          theme: {
+            colors: {
+              transparent: 'transparent',
+              current: 'currentColor',
+              white: '#fff',
+              black: '#000',
+              slate: scale('slate'),
+              blue: scale('blue'),
+              green: scale('green'),
+              amber: scale('amber'),
+              red: scale('red'),
+              violet: scale('violet'),
+            },
+          },
+        };
+      }
+    </script>
+    <style type="text/tailwindcss">
+      @layer base {
+        body {
+          @apply bg-slate-1 text-slate-12 antialiased;
+          font-feature-settings: "tnum";
+        }
+        :focus-visible {
+          outline: 2px solid var(--blue-8);
+          outline-offset: 2px;
+        }
+        code {
+          @apply rounded bg-slate-3 px-1 py-0.5 text-[0.9em] text-slate-12;
+        }
+        pre code {
+          @apply bg-transparent p-0;
+        }
+      }
+
+      @layer components {
+        .card {
+          @apply rounded-xl bg-slate-2 ring-1 ring-slate-6;
+        }
+        .card-title {
+          @apply text-sm font-medium text-slate-11;
+        }
+        .stat {
+          @apply mt-2 text-2xl font-semibold tracking-tight;
+        }
+
+        .btn {
+          @apply inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+        }
+        .btn-neutral {
+          @apply bg-slate-3 text-slate-12 ring-1 ring-inset ring-slate-7 hover:bg-slate-4 hover:ring-slate-8;
+        }
+        .btn-primary {
+          @apply bg-blue-9 text-white hover:bg-blue-10;
+        }
+        .btn-warn {
+          @apply text-amber-11 ring-1 ring-inset ring-amber-7 hover:bg-amber-3;
+        }
+        .btn-danger {
+          @apply text-red-11 ring-1 ring-inset ring-red-7 hover:bg-red-3;
+        }
+        .btn-danger-solid {
+          @apply bg-red-9 text-white hover:bg-red-10;
+        }
+
+        .chip {
+          @apply inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset;
+        }
+        .chip-neutral { @apply bg-slate-3 text-slate-11 ring-slate-6; }
+        .chip-green   { @apply bg-green-3 text-green-11 ring-green-6; }
+        .chip-amber   { @apply bg-amber-3 text-amber-11 ring-amber-6; }
+        .chip-red     { @apply bg-red-3 text-red-11 ring-red-6; }
+        .chip-violet  { @apply bg-violet-3 text-violet-11 ring-violet-6; }
+
+        .field {
+          @apply rounded-md bg-slate-1 px-3 py-2 text-sm text-slate-12 ring-1 ring-inset ring-slate-7 placeholder:text-slate-10 hover:ring-slate-8;
+        }
+        .field:focus-visible {
+          @apply ring-2 ring-blue-8;
+          outline: none;
+        }
+
+        .alert {
+          @apply rounded-md bg-red-3 px-3 py-2 text-sm text-red-11 ring-1 ring-inset ring-red-6;
+        }
+        .notice {
+          @apply rounded-md bg-slate-3 px-3 py-2 text-sm text-slate-12 ring-1 ring-inset ring-slate-6;
+        }
+        .empty {
+          @apply rounded-xl border border-dashed border-slate-6 p-6 text-sm text-slate-11;
+        }
+
+        .snippet {
+          @apply overflow-x-auto rounded-md bg-slate-1 p-3 pr-16 text-xs leading-relaxed text-slate-12 ring-1 ring-inset ring-slate-6;
+        }
+
+        .data-table {
+          @apply w-full table-fixed text-left text-sm;
+        }
+        .data-table th {
+          @apply border-y border-slate-6 bg-slate-3 px-4 py-2 text-xs font-medium text-slate-11;
+        }
+        .data-table td {
+          @apply border-b border-slate-6 px-4 py-2;
+        }
+        .data-table tbody tr:last-child td {
+          @apply border-b-0;
+        }
+        .data-table tbody tr:hover td {
+          @apply bg-slate-3;
+        }
+
+        dialog.modal {
+          @apply w-[min(28rem,calc(100vw-2rem))] rounded-xl bg-slate-2 p-5 text-slate-12 shadow-2xl ring-1 ring-slate-7;
+        }
+        dialog.modal::backdrop {
+          background: rgb(0 0 0 / 0.6);
+          backdrop-filter: blur(2px);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        * { transition: none !important; }
+      }
+    </style>
